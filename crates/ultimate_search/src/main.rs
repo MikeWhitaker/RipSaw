@@ -26,11 +26,14 @@ fn main() -> Result<(), eframe::Error> {
             perf::jstr(&startup.pattern)
         ),
     );
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+        .expect("bundled app icon is not a valid PNG");
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("UltimateSearch")
             .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([780.0, 480.0]),
+            .with_min_inner_size([780.0, 480.0])
+            .with_icon(icon),
         ..Default::default()
     };
     #[cfg(feature = "perf-instrument")]
