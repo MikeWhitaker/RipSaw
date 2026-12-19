@@ -2752,7 +2752,7 @@ dependencies = [
 
 [[package]]
 name = "rg_search_core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "encoding_rs",
  "fuzzy-matcher",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "rg_tc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "once_cell",
  "rg_search_core",
@@ -3397,7 +3397,7 @@ dependencies = [
 
 [[package]]
 name = "ultimate_search"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "rfd",
