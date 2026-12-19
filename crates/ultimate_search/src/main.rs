@@ -5,6 +5,7 @@ mod open;
 #[cfg(feature = "perf-instrument")]
 mod perf;
 mod settings;
+mod suggestions;
 mod theme;
 mod widgets;
 

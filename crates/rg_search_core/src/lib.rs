@@ -13,6 +13,6 @@ pub use ini::{read_ini, read_ini_if_exists, read_text_auto, Ini};
 pub use matcher::ContentMatcher;
 pub use options::{CaseMode, ContentOptions, FileSearchSpec, MatchMode, SearchOptions};
 pub use search::{
-    search_file, ContextBlock, FileSearchResult, FileSearcher, ResultLine, SearchControl,
-    SearchPlan, SearchSummary,
+    is_valid_glob_token, search_file, ContextBlock, FileSearchResult, FileSearcher, ResultLine,
+    SearchControl, SearchPlan, SearchSummary,
 };

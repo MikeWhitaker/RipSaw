@@ -1,11 +1,13 @@
 use std::sync::Arc;
 
+use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, Direction, DragValue, FontId, Galley,
-    Key, Layout, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder,
-    Vec2, WidgetInfo, WidgetType,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, Direction, DragValue, Event, FontId,
+    Galley, Key, Layout, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextEdit, Ui,
+    UiBuilder, Vec2, WidgetInfo, WidgetType,
 };
 
+use crate::suggestions::Suggestion;
 use crate::theme::{
     Palette, BUTTON_PAD_X, CHIP_HEIGHT, CHIP_ICON_GAP, CHIP_ICON_SLOT, CHIP_PAD_X, FIELD_PAD_X,
     FOCUS_RING_EXPAND, FOCUS_RING_WIDTH, FONT_BUTTON, FONT_SMALL, FONT_UI, HAIRLINE_WIDTH,
@@ -18,6 +20,86 @@ const CHECK_SIZE: f32 = 9.0;
 const KEY_CAP_PAD_X: f32 = 6.0;
 const KEY_HINT_GAP: f32 = 6.0;
 const KEY_PAIR_GAP: f32 = 16.0;
+const KEYCAP_RIGHT_PAD: f32 = 4.0;
+const KEYCAP_GAP: f32 = 6.0;
+
+/// Per-field inline-completion state kept by the app between frames.
+#[derive(Default)]
+pub struct FieldCompletionState {
+    dismissed_value: Option<String>,
+    ghost_visible: bool,
+    shown_value: String,
+    shown_candidate: Option<String>,
+    was_focused: bool,
+}
+
+/// The fields' live completion state lives in the app; the widget owns the
+/// visual/keyboard interaction and only mutates this small per-field record.
+fn keycap_size(ui: &Ui, label: &str, font: &FontId) -> Vec2 {
+    let text = layout_text(ui, label, font, Color32::WHITE);
+    Vec2::new(text.size().x + 2.0 * KEY_CAP_PAD_X, KEY_CAP_HEIGHT)
+}
+
+fn paint_keycap(
+    ui: &Ui,
+    rect: Rect,
+    label: &str,
+    font: &FontId,
+    text_color: Color32,
+    palette: &Palette,
+) {
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(RADIUS_CHIP),
+        palette.field_bg,
+        Stroke::new(HAIRLINE_WIDTH, palette.border),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font.clone(),
+        text_color,
+    );
+}
+
+fn consume_plain_tab(ui: &Ui) -> bool {
+    let mut consumed = false;
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            if let Event::Key {
+                key: Key::Tab,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            {
+                if modifiers.is_none() {
+                    consumed = true;
+                    return false;
+                }
+            }
+            true
+        });
+    });
+    consumed
+}
+
+fn consume_escape_events(ui: &Ui) {
+    ui.input_mut(|input| {
+        input.events.retain(|event| {
+            !matches!(
+                event,
+                Event::Key {
+                    key: Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        });
+    });
+}
 
 /// The two visual weights used by the action buttons.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -180,16 +262,21 @@ pub fn action_button(
     with_tooltip(response, tooltip)
 }
 
-/// Paints a field background, hosts a frameless `TextEdit`, then adds the border
-/// and focus ring on top. Keeping the text edit inside a child UI lets callers
-/// place the control in a manually aligned grid cell without disturbing the
-/// parent layout cursor.
+/// Paints a field background, hosts a frameless `TextEdit`, then paints the
+/// inline ghost suggestion, placeholder, `Tab` keycap, border and focus ring.
+///
+/// `candidate` is only invoked while the field is focused (or on the frame it
+/// gains focus, so cached live context can refresh). It returns a full accepted
+/// value plus the untyped suffix, and the widget enforces focus/caret rules,
+/// Tab acceptance, Esc dismissal and suppression while the value is unchanged.
 pub fn text_field(
     ui: &mut Ui,
     rect: Rect,
     value: &mut String,
     hint: &str,
     palette: &Palette,
+    completion: &mut FieldCompletionState,
+    candidate: &mut dyn FnMut(&str, bool) -> Option<Suggestion>,
 ) -> Response {
     let hovered = ui.rect_contains_pointer(rect);
     ui.painter().rect_filled(
@@ -204,7 +291,184 @@ pub fn text_field(
 
     let inner = rect.shrink(1.0);
     let field_id = ui.make_persistent_id(("us_text_field", hint));
-    if value.is_empty() {
+
+    // Drop state that no longer belongs to the current value.
+    if completion.dismissed_value.as_deref() != Some(value.as_str()) {
+        completion.dismissed_value = None;
+    }
+    let ghost_last = completion.ghost_visible
+        && completion.shown_value == *value
+        && completion
+            .shown_candidate
+            .as_deref()
+            .is_some_and(|candidate| {
+                candidate != value.as_str() && candidate.starts_with(value.as_str())
+            });
+    if !ghost_last {
+        completion.ghost_visible = false;
+        completion.shown_candidate = None;
+    }
+
+    let mut handled_key = false;
+    let mut accepted_tab = false;
+    if ghost_last {
+        let focus_on_field = ui.memory(|memory| memory.has_focus(field_id));
+        if focus_on_field && consume_plain_tab(ui) {
+            if let Some(candidate) = completion.shown_candidate.clone() {
+                *value = candidate.clone();
+                completion.dismissed_value = Some(candidate);
+                completion.ghost_visible = false;
+                completion.shown_candidate = None;
+                handled_key = true;
+                accepted_tab = true;
+            }
+        } else {
+            let escape_pressed = ui.input(|input| input.key_pressed(Key::Escape));
+            let focus_cleared = ui.memory(|memory| memory.focused().is_none());
+            if escape_pressed && (focus_on_field || focus_cleared) {
+                consume_escape_events(ui);
+                completion.dismissed_value = Some(value.clone());
+                completion.ghost_visible = false;
+                completion.shown_candidate = None;
+                handled_key = true;
+            }
+        }
+    }
+
+    let key_font = FontId::monospace(FONT_SMALL);
+    let keycap_size = keycap_size(ui, "Tab", &key_font);
+    // The keycap sits inside the right padding. Subtracting its width from the
+    // edit area keeps typed text and ghost text clear of it.
+    let text_area = if completion.ghost_visible {
+        let right = (inner.right() - keycap_size.x)
+            .max(inner.left() + 24.0)
+            .min(inner.right());
+        Rect::from_min_max(inner.min, Pos2::new(right, inner.bottom()))
+    } else {
+        inner
+    };
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(text_area)
+            .id_salt(("us_text_field_ui", hint))
+            .layout(Layout::centered_and_justified(Direction::TopDown)),
+    );
+    let output = TextEdit::singleline(value)
+        .id(field_id)
+        .frame(false)
+        .desired_width(text_area.width())
+        .min_size(text_area.size())
+        .font(ui_font(FONT_UI))
+        .text_color(palette.text)
+        .vertical_align(Align::Center)
+        .margin(Margin::symmetric(FIELD_PAD_X as i8, 0))
+        .show(&mut child);
+    let response = output.response;
+
+    let focused = response.has_focus();
+    let gained_focus = focused && !completion.was_focused;
+    if completion.dismissed_value.as_deref() != Some(value.as_str()) {
+        completion.dismissed_value = None;
+    }
+    let mut ghost_to_paint: Option<String> = None;
+    if !focused {
+        if !handled_key && completion.was_focused {
+            completion.dismissed_value = None;
+        }
+        completion.ghost_visible = false;
+        completion.shown_candidate = None;
+        completion.was_focused = false;
+    } else {
+        completion.was_focused = true;
+        if handled_key {
+            completion.ghost_visible = false;
+            completion.shown_candidate = None;
+        } else {
+            let dismissed = completion.dismissed_value.as_deref() == Some(value.as_str());
+            let at_end = output.cursor_range.is_some_and(|range| {
+                range.is_empty() && range.primary.ccursor.index == value.chars().count()
+            });
+            let mut suggestion = None;
+            if (!dismissed && at_end) || gained_focus {
+                let computed = candidate(value, gained_focus);
+                if !dismissed && at_end {
+                    suggestion = computed;
+                }
+            }
+            if let Some(suggestion) = suggestion {
+                if !suggestion.ghost.is_empty()
+                    && suggestion.accepted != *value
+                    && suggestion.accepted.starts_with(value.as_str())
+                {
+                    ghost_to_paint = Some(suggestion.ghost);
+                    completion.ghost_visible = true;
+                    completion.shown_value = value.clone();
+                    completion.shown_candidate = Some(suggestion.accepted);
+                } else {
+                    completion.ghost_visible = false;
+                    completion.shown_candidate = None;
+                }
+            } else {
+                completion.ghost_visible = false;
+                completion.shown_candidate = None;
+            }
+        }
+    }
+
+    if handled_key {
+        if accepted_tab {
+            let mut state = TextEditState::load(ui.ctx(), field_id).unwrap_or_default();
+            let end = egui::text::CCursor::new(value.chars().count());
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(end)));
+            state.store(ui.ctx(), field_id);
+        }
+        // A plain Tab may have started egui's focus traversal before this
+        // widget ran. Drain the pending "give to next" state and keep focus.
+        let sink = field_id.with("us_completion_focus_sink");
+        let layer_id = ui.layer_id();
+        ui.memory_mut(|memory| {
+            memory.interested_in_focus(sink, layer_id);
+            memory.request_focus(field_id);
+        });
+    }
+
+    let mut keycap_rect = None;
+    if let Some(ghost) = ghost_to_paint.as_deref() {
+        let keycap = Rect::from_center_size(
+            Pos2::new(
+                inner.right() - KEYCAP_RIGHT_PAD - keycap_size.x * 0.5,
+                inner.center().y,
+            ),
+            keycap_size,
+        );
+        keycap_rect = Some(keycap);
+        let right_limit = (keycap.left() - KEYCAP_GAP)
+            .min(output.text_clip_rect.right())
+            .min(inner.right());
+        let start_x = output.galley_pos.x + output.galley.size().x;
+        let max_width = right_limit - start_x;
+        if max_width > 1.0 {
+            let clip = Rect::from_min_max(
+                Pos2::new(start_x.max(inner.left()), inner.top()),
+                Pos2::new(right_limit, inner.bottom()),
+            );
+            if clip.width() > 0.0 {
+                let ghost_galley =
+                    truncated_galley(ui, ghost, &ui_font(FONT_UI), palette.muted, max_width);
+                let painter = ui.painter().with_clip_rect(clip);
+                painter.galley(
+                    Pos2::new(start_x, output.galley_pos.y),
+                    ghost_galley,
+                    palette.muted,
+                );
+            }
+        }
+    }
+
+    let placeholder_painted = value.is_empty() && ghost_to_paint.is_none();
+    if placeholder_painted {
         let placeholder = truncated_galley(
             ui,
             hint,
@@ -221,23 +485,27 @@ pub fn text_field(
             palette.muted,
         );
     }
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(inner)
-            .id_salt(("us_text_field_ui", hint))
-            .layout(Layout::centered_and_justified(Direction::TopDown)),
-    );
-    let response = child.add(
-        TextEdit::singleline(value)
-            .id(field_id)
-            .frame(false)
-            .desired_width(inner.width())
-            .min_size(inner.size())
-            .font(ui_font(FONT_UI))
-            .text_color(palette.text)
-            .vertical_align(Align::Center)
-            .margin(Margin::symmetric(FIELD_PAD_X as i8, 0)),
-    );
+
+    if focused && (ghost_to_paint.is_some() || placeholder_painted) {
+        if let Some(range) = output.cursor_range {
+            let font = ui_font(FONT_UI);
+            let row_height = ui.fonts(|fonts| fonts.row_height(&font));
+            let cursor = egui::text_selection::text_cursor_state::cursor_rect(
+                &output.galley,
+                &range.primary,
+                row_height,
+            )
+            .translate(output.galley_pos.to_vec2());
+            let painter = ui
+                .painter()
+                .with_clip_rect(output.text_clip_rect.expand(1.0));
+            egui::text_selection::visuals::paint_cursor_end(&painter, ui.visuals(), cursor);
+        }
+    }
+
+    if let Some(keycap) = keycap_rect {
+        paint_keycap(ui, keycap, "Tab", &key_font, palette.muted, palette);
+    }
 
     let border = if response.has_focus() {
         Stroke::new(HAIRLINE_WIDTH, palette.accent)
@@ -446,6 +714,27 @@ fn paint_check(ui: &Ui, rect: Rect, color: Color32) {
     let c = Pos2::new(rect.right() - 0.5, rect.top() + 1.5);
     ui.painter().line_segment([a, b], stroke);
     ui.painter().line_segment([b, c], stroke);
+}
+
+/// A compact disclosure chevron for foldable rows. `expanded` points down;
+/// a folded row points right.
+pub fn disclosure_chevron(ui: &Ui, center: Pos2, expanded: bool, color: Color32) {
+    let stroke = Stroke::new(1.5_f32, color);
+    let (a, tip, b) = if expanded {
+        (
+            Pos2::new(center.x - CHEVRON_HALF, center.y - 2.0),
+            Pos2::new(center.x, center.y + 2.0),
+            Pos2::new(center.x + CHEVRON_HALF, center.y - 2.0),
+        )
+    } else {
+        (
+            Pos2::new(center.x - 2.0, center.y - CHEVRON_HALF),
+            Pos2::new(center.x + 2.0, center.y),
+            Pos2::new(center.x - 2.0, center.y + CHEVRON_HALF),
+        )
+    };
+    ui.painter().line_segment([a, tip], stroke);
+    ui.painter().line_segment([tip, b], stroke);
 }
 
 /// The Filters disclosure trigger. It has a fixed width and carries a count badge.
@@ -776,20 +1065,7 @@ pub fn key_hint_row(
             Pos2::new(x + cap_width * 0.5, center_y),
             Vec2::new(cap_width, KEY_CAP_HEIGHT),
         );
-        ui.painter().rect(
-            cap_rect,
-            CornerRadius::same(RADIUS_CHIP),
-            palette.field_bg,
-            Stroke::new(HAIRLINE_WIDTH, palette.border),
-            StrokeKind::Inside,
-        );
-        ui.painter().text(
-            cap_rect.center(),
-            Align2::CENTER_CENTER,
-            key,
-            key_font.clone(),
-            palette.text,
-        );
+        paint_keycap(ui, cap_rect, key, &key_font, palette.text, palette);
         ui.painter().text(
             Pos2::new(x + cap_width + KEY_HINT_GAP, center_y),
             Align2::LEFT_CENTER,
@@ -798,5 +1074,226 @@ pub fn key_hint_row(
             palette.muted,
         );
         x += pair_width + KEY_PAIR_GAP;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Modifiers, RawInput};
+
+    fn key_event(key: Key, modifiers: Modifiers) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        value: &mut String,
+        completion: &mut FieldCompletionState,
+        palette: &Palette,
+        events: Vec<Event>,
+        request_focus: bool,
+    ) -> bool {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 100.0))),
+            events,
+            ..Default::default()
+        };
+        let mut focused = false;
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let rect = Rect::from_min_size(
+                    Pos2::new(10.0, 10.0),
+                    Vec2::new(300.0, crate::theme::CONTROL_HEIGHT),
+                );
+                let response = text_field(
+                    ui,
+                    rect,
+                    value,
+                    "Test field",
+                    palette,
+                    completion,
+                    &mut |current, _gained| {
+                        let rest = "foobar".strip_prefix(current)?;
+                        (!rest.is_empty()).then(|| Suggestion {
+                            accepted: "foobar".to_owned(),
+                            ghost: rest.to_owned(),
+                        })
+                    },
+                );
+                if request_focus {
+                    response.request_focus();
+                }
+                focused = response.has_focus();
+            });
+        });
+        focused
+    }
+
+    fn show_ghost_for_foo(ctx: &egui::Context) -> (String, FieldCompletionState, Palette) {
+        let palette = Palette::for_dark(false);
+        let mut value = "foo".to_owned();
+        let mut completion = FieldCompletionState::default();
+        assert!(run_frame(
+            ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            true
+        ));
+        run_frame(
+            ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            false,
+        );
+        assert!(completion.ghost_visible);
+        assert_eq!(completion.shown_candidate.as_deref(), Some("foobar"));
+        (value, completion, palette)
+    }
+
+    #[test]
+    fn tab_accepts_ghost_then_next_tab_moves_focus() {
+        let ctx = egui::Context::default();
+        let palette = Palette::for_dark(false);
+        let mut value = String::new();
+        let mut completion = FieldCompletionState::default();
+        assert!(run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            true
+        ));
+        run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            false,
+        );
+        assert!(completion.ghost_visible);
+        assert_eq!(completion.shown_candidate.as_deref(), Some("foobar"));
+
+        let focused = run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            vec![key_event(Key::Tab, Modifiers::NONE)],
+            false,
+        );
+        assert_eq!(value, "foobar");
+        assert!(focused);
+        assert!(!completion.ghost_visible);
+        assert_eq!(completion.dismissed_value.as_deref(), Some("foobar"));
+
+        let focused = run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            vec![key_event(Key::Tab, Modifiers::NONE)],
+            false,
+        );
+        assert_eq!(value, "foobar");
+        assert!(!focused);
+    }
+
+    #[test]
+    fn shift_tab_never_accepts_the_ghost() {
+        let ctx = egui::Context::default();
+        let (mut value, mut completion, palette) = show_ghost_for_foo(&ctx);
+        run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            vec![key_event(Key::Tab, Modifiers::SHIFT)],
+            false,
+        );
+        assert_eq!(value, "foo");
+        assert!(completion.dismissed_value.is_none());
+    }
+
+    #[test]
+    fn escape_dismisses_ghost_and_suppresses_until_the_value_changes() {
+        let ctx = egui::Context::default();
+        let (mut value, mut completion, palette) = show_ghost_for_foo(&ctx);
+        let focused = run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            vec![key_event(Key::Escape, Modifiers::NONE)],
+            false,
+        );
+        assert_eq!(value, "foo");
+        assert!(focused);
+        assert!(!completion.ghost_visible);
+        assert_eq!(completion.dismissed_value.as_deref(), Some("foo"));
+
+        run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            false,
+        );
+        assert!(!completion.ghost_visible);
+        assert_eq!(completion.dismissed_value.as_deref(), Some("foo"));
+
+        value = "fo".to_owned();
+        run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            false,
+        );
+        assert!(completion.ghost_visible);
+        assert!(completion.dismissed_value.is_none());
+    }
+
+    #[test]
+    fn enter_does_not_accept_and_caret_movement_hides_the_ghost() {
+        let ctx = egui::Context::default();
+        let (mut value, mut completion, palette) = show_ghost_for_foo(&ctx);
+        run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            vec![key_event(Key::ArrowLeft, Modifiers::NONE)],
+            false,
+        );
+        assert_eq!(value, "foo");
+        assert!(!completion.ghost_visible);
+
+        let enter_ctx = egui::Context::default();
+        let (mut value, mut completion, palette) = show_ghost_for_foo(&enter_ctx);
+        run_frame(
+            &enter_ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            vec![key_event(Key::Enter, Modifiers::NONE)],
+            false,
+        );
+        assert_eq!(value, "foo");
+        assert!(!completion.ghost_visible);
     }
 }

@@ -172,8 +172,51 @@ on another key if you still want the native dialog.
 - **Opening a hit:** select a result line or file header and click **Open**, or
   double-click it. A file header opens its first match. The line number and the
   first match character column are passed to the editor.
+- **Folding:** click a file header to fold or unfold its matches. A folded
+  header keeps its match count; double-click still opens the file.
 - **Summary bar:** files searched, matched files, hits, unreadable files, and
   elapsed time.
+
+### Inline completion and history
+
+All five text fields (**Find**, **Search folder**/**In**, **File name**,
+**Include**, and **Exclude**) show at most one inline ghost suggestion while
+they are focused and the caret is a collapsed caret at the end of the value
+(with no selection). The untyped remainder is drawn in muted text after the
+typed value, with a small `Tab` keycap at the right of the field; an empty
+focused field shows the ghost in place of its placeholder. Moving the caret,
+selecting text, blurring the field, or changing the value hides it.
+
+- **Tab** accepts the visible ghost, replaces the field with the full value,
+  puts the caret at the end, and keeps focus. The suggestion then disappears,
+  so the next Tab moves focus normally. **Shift+Tab** never accepts and always
+  moves focus as usual. **Enter** searches only the typed value and never
+  accepts a ghost. **Esc** dismisses a visible ghost without cancelling an
+  active search and suppresses it while the value and focus stay unchanged;
+  without a visible ghost, Esc keeps its normal cancel-search behavior.
+- Suggestions combine per-field recent history with live context. **Find**
+  suggests recent content patterns with case-sensitive prefix matching.
+  **Search folder** suggests recent canonical folders (case-insensitively) and
+  live completion of child directories from the parent path, including
+  directories with a trailing separator; quoted paths are completed with a
+  closed quote and never produced incomplete. **File name** and **Include**
+  complete the active `;`/`,`/newline-separated glob segment using recent glob
+  tokens plus `*.ext` globs for extensions in the current result set (only
+  while the folder field matches the result root) and cheap top-level project
+  markers such as `Cargo.toml` → `*.rs` or `package.json` → `*.js`/`*.ts`.
+  **Exclude** offers existing top-level noise folders such as `target`,
+  `node_modules`, `.git`, and `dist` before recent history tokens.
+- History is recorded only when a search actually starts: the Find pattern,
+  the canonical Search folder, and the individual non-empty glob tokens from
+  File name, Include, and Exclude. Each field keeps at most 20 entries and
+  moves reused entries to the front (case-sensitively for Find, case-
+  insensitively for paths and globs).
+- History is stored locally as a human-readable UTF-8 file named
+  `UltimateSearch.history.ini` next to `UltimateSearch.exe`. If that folder is
+  not writable, the app uses
+  `%LOCALAPPDATA%\UltimateSearch\UltimateSearch.history.ini` instead. The file
+  is written atomically, values are escaped so special characters and Unicode
+  round-trip, and a missing or corrupt file is ignored.
 
 ### Editor command
 
@@ -265,10 +308,13 @@ python .\scripts\test_wdx.py
 
 Current verification:
 
-- **31 Rust tests pass**: 19 core tests (context grouping, regex/literal/fuzzy,
+- **67 Rust tests pass**: 27 core tests (context grouping, regex/literal/fuzzy,
   filters, UTF-16, binary handling, cache, first-match-only) plus 6 plugin
-  tests and 6 app tests (including launching a `.cmd` editor through the
-  placeholder template).
+  tests and 34 app tests (including inline-completion candidate generation,
+  glob segment preservation, ranking/caps, history escaping and round-trip,
+  temp-dir path resolution, directory completion, live extension/noise
+  context, Tab/Shift+Tab/Esc/Enter and caret interaction in the text-field
+  widget, and launching a `.cmd` editor through the placeholder template).
 - `scripts\test_wdx.py` passes. It loads a copy of `dist\rg_tc.wdx64` with its
   sidecar INI from a temp directory and checks field enumeration, SDK return
   values, `FirstMatch`/`Matches`, UTF-16 and Unicode paths, binary files,

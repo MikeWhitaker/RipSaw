@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -7,7 +8,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, FontFamily, FontId, Key,
     Label, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextFormat,
-    Theme, Ui, UiBuilder, Vec2,
+    Theme, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
 };
 use rg_search_core::{
     CaseMode, ContentOptions, FileCache, FileSearchResult, MatchMode, ResultLine, SearchControl,
@@ -16,12 +17,15 @@ use rg_search_core::{
 
 use crate::open::{open_with_default, ResolvedEditor};
 use crate::settings::{strip_quotes, strip_verbatim_prefix, Startup};
+use crate::suggestions::{
+    self, DirectoryCache, History, HistoryField, LiveRootCache, TopLevelCache,
+};
 use crate::theme::{
     self, Palette, CHIP_HEIGHT, CONTROL_HEIGHT, FONT_CODE, FONT_HEADER, FONT_SMALL, FONT_SUMMARY,
     FONT_TITLE, FONT_UI, HAIRLINE_WIDTH, KEY_CAP_HEIGHT, RADIUS_BAR, RADIUS_CONTAINER,
     RADIUS_CONTROL, RADIUS_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SUMMARY_HEIGHT,
 };
-use crate::widgets::{self, ButtonRole};
+use crate::widgets::{self, ButtonRole, FieldCompletionState};
 
 const MAX_MESSAGES_PER_FRAME: usize = 512;
 
@@ -37,6 +41,8 @@ const CONTEXT_STEPPER_WIDTH: f32 = 92.0;
 const FILTER_LABEL_WIDTH: f32 = 64.0;
 const RESULT_SIDE_PAD: f32 = SPACE_3;
 const GUTTER_TEXT_GAP: f32 = SPACE_3;
+const DISCLOSURE_SLOT: f32 = 16.0;
+const DISCLOSURE_GAP: f32 = SPACE_1;
 const SPINNER_AREA_WIDTH: f32 = 22.0;
 const HEADER_COUNT_GAP: f32 = SPACE_3;
 const ROW_VERTICAL_PAD: f32 = 4.0;
@@ -91,7 +97,7 @@ enum Selection {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RowRef {
     Header(usize),
     Line {
@@ -130,6 +136,36 @@ struct OpenTarget {
     column: u64,
 }
 
+struct SuggestionState {
+    find_field: FieldCompletionState,
+    root_field: FieldCompletionState,
+    file_name_field: FieldCompletionState,
+    include_field: FieldCompletionState,
+    exclude_field: FieldCompletionState,
+    directory_cache: DirectoryCache,
+    live_root_cache: LiveRootCache,
+    top_level_cache: TopLevelCache,
+    directory_result_root: Option<PathBuf>,
+    result_extensions: BTreeSet<String>,
+}
+
+impl SuggestionState {
+    fn new() -> Self {
+        Self {
+            find_field: FieldCompletionState::default(),
+            root_field: FieldCompletionState::default(),
+            file_name_field: FieldCompletionState::default(),
+            include_field: FieldCompletionState::default(),
+            exclude_field: FieldCompletionState::default(),
+            directory_cache: DirectoryCache::new(),
+            live_root_cache: LiveRootCache::default(),
+            top_level_cache: TopLevelCache::new(),
+            directory_result_root: None,
+            result_extensions: BTreeSet::new(),
+        }
+    }
+}
+
 pub struct UltimateSearchApp {
     pattern: String,
     root: String,
@@ -147,6 +183,7 @@ pub struct UltimateSearchApp {
     context_lines: usize,
 
     files: Vec<Arc<FileSearchResult>>,
+    folded: Vec<bool>,
     rows: Vec<RowRef>,
     result_root: Option<PathBuf>,
     max_line_number_digits: usize,
@@ -161,6 +198,9 @@ pub struct UltimateSearchApp {
     scroll_to_top: bool,
     focus_search: bool,
     filters_open: bool,
+    history: History,
+    history_path: Option<PathBuf>,
+    suggestions: SuggestionState,
 
     editor: Option<ResolvedEditor>,
     dark: bool,
@@ -198,6 +238,11 @@ impl UltimateSearchApp {
             .map_or_else(theme::windows_is_dark, |theme| theme == Theme::Dark);
         let palette = Palette::for_dark(dark);
         let filters_open = startup.warning.is_some();
+        let history_path = suggestions::default_history_path();
+        let history = history_path
+            .as_deref()
+            .map(History::load)
+            .unwrap_or_default();
 
         let mut app = UltimateSearchApp {
             pattern: startup.pattern,
@@ -215,6 +260,7 @@ impl UltimateSearchApp {
             respect_gitignore: true,
             context_lines: 2,
             files: Vec::new(),
+            folded: Vec::new(),
             rows: Vec::new(),
             result_root: None,
             max_line_number_digits: 2,
@@ -229,6 +275,9 @@ impl UltimateSearchApp {
             scroll_to_top: false,
             focus_search: true,
             filters_open,
+            history,
+            history_path,
+            suggestions: SuggestionState::new(),
             editor: startup.editor,
             dark,
             palette,
@@ -415,7 +464,9 @@ impl UltimateSearchApp {
             active.control.cancel();
         }
         self.files.clear();
+        self.folded.clear();
         self.rows.clear();
+        self.suggestions.result_extensions.clear();
         self.result_root = Some(result_root);
         self.selection = None;
         self.max_line_number_digits = 2;
@@ -467,6 +518,7 @@ impl UltimateSearchApp {
                     query,
                     started: Instant::now(),
                 });
+                self.record_history();
                 #[cfg(feature = "perf-instrument")]
                 crate::perf::log(
                     "search_worker_spawned",
@@ -479,6 +531,21 @@ impl UltimateSearchApp {
             }
             Err(err) => {
                 self.set_error(format!("Could not start the search worker: {err}"));
+            }
+        }
+    }
+
+    fn record_history(&mut self) {
+        let changed = self.history.record_search(
+            &self.pattern,
+            &self.root,
+            &self.file_name,
+            &self.include_globs,
+            &self.exclude_globs,
+        );
+        if changed {
+            if let Some(path) = &self.history_path {
+                self.history.save(path);
             }
         }
     }
@@ -579,23 +646,14 @@ impl UltimateSearchApp {
         if file.matched_lines == 0 || file.blocks.is_empty() {
             return;
         }
+        if let Some(extension) = file.path.extension().and_then(|ext| ext.to_str()) {
+            self.suggestions
+                .result_extensions
+                .insert(extension.to_lowercase());
+        }
         let file_index = self.files.len();
-        if file_index > 0 {
-            self.rows.push(RowRef::Spacer);
-        }
-        self.rows.push(RowRef::Header(file_index));
-        for (block_index, block) in file.blocks.iter().enumerate() {
-            if block_index > 0 {
-                self.rows.push(RowRef::Gap);
-            }
-            for line_index in 0..block.lines.len() {
-                self.rows.push(RowRef::Line {
-                    file: file_index,
-                    block: block_index,
-                    line: line_index,
-                });
-            }
-        }
+        self.folded.push(false);
+        push_file_rows(&mut self.rows, file_index, &file, false);
         self.max_line_number_digits = self
             .max_line_number_digits
             .max(max_digits_for_result(&file));
@@ -615,6 +673,30 @@ impl UltimateSearchApp {
                 ),
             );
         }
+    }
+
+    fn rebuild_rows(&mut self) {
+        self.rows.clear();
+        for (file_index, file) in self.files.iter().enumerate() {
+            let folded = self.folded.get(file_index).copied().unwrap_or(false);
+            push_file_rows(&mut self.rows, file_index, file, folded);
+        }
+    }
+
+    fn toggle_file_fold(&mut self, file_index: usize) {
+        let Some(folded) = self.folded.get_mut(file_index) else {
+            return;
+        };
+        *folded = !*folded;
+        let now_folded = *folded;
+        if now_folded {
+            if let Some(Selection::Line { file, .. }) = self.selection {
+                if file == file_index {
+                    self.selection = Some(Selection::Header(file_index));
+                }
+            }
+        }
+        self.rebuild_rows();
     }
 
     fn open_selection(&mut self, selection: Selection) {
@@ -705,13 +787,23 @@ impl UltimateSearchApp {
             Pos2::new(row_rect.left() + field_left_offset, row_rect.top()),
             Vec2::new(field_width, field_height),
         );
-        let find_response = widgets::text_field(
-            ui,
-            find_rect,
-            &mut self.pattern,
-            "Search text (literal, regex, or fuzzy)",
-            &palette,
-        );
+        let find_response = {
+            let history = &self.history;
+            let field_state = &mut self.suggestions.find_field;
+            let pattern = &mut self.pattern;
+            let mut candidate = |value: &str, _gained: bool| {
+                suggestions::suggest_find(value, history.entries(HistoryField::Find))
+            };
+            widgets::text_field(
+                ui,
+                find_rect,
+                pattern,
+                "Search text (literal, regex, or fuzzy)",
+                &palette,
+                field_state,
+                &mut candidate,
+            )
+        };
         let enter = ui.input(|input| input.key_pressed(Key::Enter));
         if (find_response.has_focus() || find_response.lost_focus()) && enter {
             actions.start_search = true;
@@ -838,8 +930,35 @@ impl UltimateSearchApp {
             Pos2::new(row_rect.left() + field_left_offset, row_rect.top()),
             Vec2::new(field_width, field_height),
         );
-        let location_response =
-            widgets::text_field(ui, location_rect, &mut self.root, "Search folder", &palette);
+        let location_response = {
+            let history = &self.history;
+            let field_state = &mut self.suggestions.root_field;
+            let directory_cache = &mut self.suggestions.directory_cache;
+            let previous_result_root = &mut self.suggestions.directory_result_root;
+            let result_root = self.result_root.as_deref();
+            let root = &mut self.root;
+            let mut candidate = |value: &str, gained: bool| {
+                let refresh = gained || previous_result_root.as_deref() != result_root;
+                if refresh {
+                    *previous_result_root = result_root.map(Path::to_path_buf);
+                }
+                suggestions::suggest_search_folder(
+                    value,
+                    history.entries(HistoryField::Folder),
+                    directory_cache,
+                    refresh,
+                )
+            };
+            widgets::text_field(
+                ui,
+                location_rect,
+                root,
+                "Search folder",
+                &palette,
+                field_state,
+                &mut candidate,
+            )
+        };
         let enter = ui.input(|input| input.key_pressed(Key::Enter));
         if (location_response.has_focus() || location_response.lost_focus()) && enter {
             actions.start_search = true;
@@ -1027,13 +1146,41 @@ impl UltimateSearchApp {
             ),
             Vec2::new(field_width, CONTROL_HEIGHT),
         );
-        widgets::text_field(
-            ui,
-            file_name_rect,
-            &mut self.file_name,
-            "*.rs; utils",
-            palette,
-        );
+        {
+            let root_field = &self.root;
+            let result_root = self.result_root.as_deref();
+            let history = &self.history;
+            let extensions = &self.suggestions.result_extensions;
+            let live_root_cache = &mut self.suggestions.live_root_cache;
+            let top_level_cache = &mut self.suggestions.top_level_cache;
+            let field_state = &mut self.suggestions.file_name_field;
+            let file_name = &mut self.file_name;
+            let mut candidate = |value: &str, gained: bool| {
+                let live = live_file_glob_candidates(
+                    root_field,
+                    result_root,
+                    extensions,
+                    live_root_cache,
+                    top_level_cache,
+                    gained,
+                );
+                suggestions::suggest_glob(
+                    value,
+                    history.entries(HistoryField::FileName),
+                    &live,
+                    false,
+                )
+            };
+            widgets::text_field(
+                ui,
+                file_name_rect,
+                file_name,
+                "*.rs; utils",
+                palette,
+                field_state,
+                &mut candidate,
+            );
+        }
 
         let include_label_left = row_rect.left() + right_column_left;
         ui.painter().text(
@@ -1050,13 +1197,41 @@ impl UltimateSearchApp {
             ),
             Vec2::new(field_width, CONTROL_HEIGHT),
         );
-        widgets::text_field(
-            ui,
-            include_rect,
-            &mut self.include_globs,
-            "*.rs; *.toml",
-            palette,
-        );
+        {
+            let root_field = &self.root;
+            let result_root = self.result_root.as_deref();
+            let history = &self.history;
+            let extensions = &self.suggestions.result_extensions;
+            let live_root_cache = &mut self.suggestions.live_root_cache;
+            let top_level_cache = &mut self.suggestions.top_level_cache;
+            let field_state = &mut self.suggestions.include_field;
+            let include_globs = &mut self.include_globs;
+            let mut candidate = |value: &str, gained: bool| {
+                let live = live_file_glob_candidates(
+                    root_field,
+                    result_root,
+                    extensions,
+                    live_root_cache,
+                    top_level_cache,
+                    gained,
+                );
+                suggestions::suggest_glob(
+                    value,
+                    history.entries(HistoryField::Include),
+                    &live,
+                    false,
+                )
+            };
+            widgets::text_field(
+                ui,
+                include_rect,
+                include_globs,
+                "*.rs; *.toml",
+                palette,
+                field_state,
+                &mut candidate,
+            );
+        }
 
         // Row 2: Exclude and Fuzzy file names.
         let row_rect = Rect::from_min_size(
@@ -1078,13 +1253,39 @@ impl UltimateSearchApp {
             ),
             Vec2::new(field_width, CONTROL_HEIGHT),
         );
-        widgets::text_field(
-            ui,
-            exclude_rect,
-            &mut self.exclude_globs,
-            "target; node_modules",
-            palette,
-        );
+        {
+            let root_field = &self.root;
+            let result_root = self.result_root.as_deref();
+            let history = &self.history;
+            let live_root_cache = &mut self.suggestions.live_root_cache;
+            let top_level_cache = &mut self.suggestions.top_level_cache;
+            let field_state = &mut self.suggestions.exclude_field;
+            let exclude_globs = &mut self.exclude_globs;
+            let mut candidate = |value: &str, gained: bool| {
+                let context = live_root_cache.resolve(root_field, result_root, gained);
+                let mut live = Vec::new();
+                if let Some(root) = context.effective_root.as_deref() {
+                    let listing = top_level_cache.listing(root, gained);
+                    live =
+                        suggestions::noise_dir_candidates(listing.dirs.iter().map(String::as_str));
+                }
+                suggestions::suggest_glob(
+                    value,
+                    history.entries(HistoryField::Exclude),
+                    &live,
+                    true,
+                )
+            };
+            widgets::text_field(
+                ui,
+                exclude_rect,
+                exclude_globs,
+                "target; node_modules",
+                palette,
+                field_state,
+                &mut candidate,
+            );
+        }
 
         let fuzzy_width = widgets::chip_width(ui, "Fuzzy file names");
         let fuzzy_rect = Rect::from_min_size(
@@ -1435,10 +1636,12 @@ impl UltimateSearchApp {
         let available_height = ui.available_height().max(0.0);
 
         let files = &self.files;
+        let folded = &self.folded;
         let rows = &self.rows;
         let root = self.result_root.as_deref();
         let mut selection = self.selection;
         let mut open_request = None;
+        let mut fold_request = None;
         let mut scroll = ScrollArea::vertical()
             .id_salt("search_results")
             .auto_shrink([false, false]);
@@ -1459,6 +1662,7 @@ impl UltimateSearchApp {
                             row,
                             row_index,
                             files,
+                            folded,
                             root,
                             palette,
                             &code_font,
@@ -1469,12 +1673,16 @@ impl UltimateSearchApp {
                             max_digits,
                             &mut selection,
                             &mut open_request,
+                            &mut fold_request,
                         );
                     }
                 },
             );
         });
         self.selection = selection;
+        if let Some(file_index) = fold_request {
+            self.toggle_file_fold(file_index);
+        }
         open_request
     }
 }
@@ -1503,9 +1711,6 @@ impl eframe::App for UltimateSearchApp {
         self.maybe_perf_cancel();
         #[cfg(feature = "perf-instrument")]
         let perf_poll_ms = perf_poll_started.elapsed().as_secs_f64() * 1000.0;
-        if self.active.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.cancel_active();
-        }
 
         let mut actions = ControlActions::default();
         egui::TopBottomPanel::top("search_controls")
@@ -1519,6 +1724,11 @@ impl eframe::App for UltimateSearchApp {
                 actions = self.render_controls(ui);
             });
 
+        // A visible ghost suggestion consumes Esc in the field widget layer;
+        // otherwise Esc keeps its global cancel-search behavior.
+        if self.active.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.cancel_active();
+        }
         if actions.cancel_search {
             self.cancel_active();
         }
@@ -1598,6 +1808,30 @@ impl eframe::App for UltimateSearchApp {
             }
         }
     }
+}
+
+fn live_file_glob_candidates(
+    root_field: &str,
+    result_root: Option<&Path>,
+    extensions: &BTreeSet<String>,
+    live_root_cache: &mut LiveRootCache,
+    top_level_cache: &mut TopLevelCache,
+    refresh: bool,
+) -> Vec<String> {
+    let context = live_root_cache.resolve(root_field, result_root, refresh);
+    let mut live = Vec::new();
+    if let Some(root) = context.effective_root.as_deref() {
+        let listing = top_level_cache.listing(root, refresh);
+        live.extend(suggestions::marker_globs(
+            listing.files.iter().map(String::as_str),
+        ));
+    }
+    if context.extensions_allowed {
+        live.extend(suggestions::extension_glob_tokens(
+            extensions.iter().map(String::as_str),
+        ));
+    }
+    live
 }
 
 fn canonical_root(raw: &str) -> Result<PathBuf, String> {
@@ -1792,12 +2026,40 @@ fn split_display_path(path: &Path) -> (String, String) {
     (directories, file_name.to_string_lossy().into_owned())
 }
 
+fn push_file_rows(
+    rows: &mut Vec<RowRef>,
+    file_index: usize,
+    file: &FileSearchResult,
+    folded: bool,
+) {
+    if file_index > 0 {
+        rows.push(RowRef::Spacer);
+    }
+    rows.push(RowRef::Header(file_index));
+    if folded {
+        return;
+    }
+    for (block_index, block) in file.blocks.iter().enumerate() {
+        if block_index > 0 {
+            rows.push(RowRef::Gap);
+        }
+        for line_index in 0..block.lines.len() {
+            rows.push(RowRef::Line {
+                file: file_index,
+                block: block_index,
+                line: line_index,
+            });
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn paint_result_row(
     ui: &mut Ui,
     row: RowRef,
     row_index: usize,
     files: &[Arc<FileSearchResult>],
+    folded: &[bool],
     root: Option<&Path>,
     palette: Palette,
     code_font: &FontId,
@@ -1808,6 +2070,7 @@ fn paint_result_row(
     max_digits: usize,
     selection: &mut Option<Selection>,
     open_request: &mut Option<Selection>,
+    fold_request: &mut Option<usize>,
 ) {
     ui.push_id(row_index, |ui| {
         let row_selection = match row {
@@ -1842,6 +2105,9 @@ fn paint_result_row(
         if let Some(selected_row) = row_selection {
             if response.clicked() {
                 *selection = Some(selected_row);
+                if let RowRef::Header(file_index) = row {
+                    *fold_request = Some(file_index);
+                }
             }
             if response.double_clicked() {
                 *selection = Some(selected_row);
@@ -1858,7 +2124,12 @@ fn paint_result_row(
                 if let Some(file) = files.get(file_index) {
                     let display_path = relative_path(&file.path, root);
                     let (directories, file_name) = split_display_path(display_path);
-                    hover_text = Some(file.path.display().to_string());
+                    let is_folded = folded.get(file_index).copied().unwrap_or(false);
+                    hover_text = Some(format!(
+                        "{}\nClick to {} · Double-click to open",
+                        file.path.display(),
+                        if is_folded { "expand" } else { "collapse" }
+                    ));
 
                     let count_text = if file.matched_lines == 1 {
                         "1 matching line".to_string()
@@ -1876,7 +2147,22 @@ fn paint_result_row(
                     let count_pos = Pos2::new(count_x, center_y - count_galley.size().y * 0.5);
                     ui.painter().galley(count_pos, count_galley, palette.muted);
 
-                    let path_left = rect.left() + RESULT_SIDE_PAD;
+                    let chevron_color = if emphasized {
+                        palette.text
+                    } else {
+                        palette.muted
+                    };
+                    widgets::disclosure_chevron(
+                        ui,
+                        Pos2::new(
+                            rect.left() + RESULT_SIDE_PAD + DISCLOSURE_SLOT * 0.5,
+                            center_y,
+                        ),
+                        !is_folded,
+                        chevron_color,
+                    );
+                    let path_left =
+                        rect.left() + RESULT_SIDE_PAD + DISCLOSURE_SLOT + DISCLOSURE_GAP;
                     let path_width = (count_x - HEADER_COUNT_GAP - path_left).max(0.0);
                     let mut job = egui::text::LayoutJob::default();
                     job.wrap.max_width = path_width;
@@ -1911,6 +2197,13 @@ fn paint_result_row(
                     let path_pos = Pos2::new(path_left, center_y - path_galley.size().y * 0.5);
                     ui.painter()
                         .galley(path_pos, path_galley, palette.header_file);
+                    response.widget_info(|| {
+                        WidgetInfo::labeled(
+                            WidgetType::CollapsingHeader,
+                            true,
+                            format!("{}, {count_text}", display_path.display()),
+                        )
+                    });
                 }
             }
             RowRef::Line { file, block, line } => {
@@ -2129,5 +2422,53 @@ mod tests {
         assert_eq!(file_name, "guide.md");
         assert_eq!(directories, format!("docs{}", std::path::MAIN_SEPARATOR));
         assert_eq!(relative_path(&file, None), file.as_path());
+    }
+
+    #[test]
+    fn folding_hides_file_content_rows_but_keeps_the_header() {
+        let line = |number| ResultLine {
+            number,
+            text: "needle".to_string(),
+            is_match: true,
+            spans: Vec::new(),
+        };
+        let file = FileSearchResult {
+            path: PathBuf::from("src/lib.rs"),
+            matched_lines: 2,
+            blocks: vec![
+                rg_search_core::ContextBlock {
+                    lines: vec![line(1)],
+                },
+                rg_search_core::ContextBlock {
+                    lines: vec![line(3)],
+                },
+            ],
+            binary: false,
+        };
+
+        let mut rows = Vec::new();
+        push_file_rows(&mut rows, 1, &file, true);
+        assert_eq!(rows, vec![RowRef::Spacer, RowRef::Header(1)]);
+
+        let mut rows = Vec::new();
+        push_file_rows(&mut rows, 1, &file, false);
+        assert_eq!(
+            rows,
+            vec![
+                RowRef::Spacer,
+                RowRef::Header(1),
+                RowRef::Line {
+                    file: 1,
+                    block: 0,
+                    line: 0,
+                },
+                RowRef::Gap,
+                RowRef::Line {
+                    file: 1,
+                    block: 1,
+                    line: 0,
+                },
+            ]
+        );
     }
 }

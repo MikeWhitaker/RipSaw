@@ -1265,6 +1265,23 @@ fn normalize_glob(pattern: &str) -> String {
     pattern.replace('\\', "/")
 }
 
+/// Whether a single glob token is accepted by the file-name glob compiler.
+///
+/// The desktop UI uses this to avoid suggesting tokens (for example from a
+/// hand-edited history file) that a search could not parse.
+pub fn is_valid_glob_token(pattern: &str) -> bool {
+    let normalized = normalize_glob(pattern);
+    if normalized.trim().is_empty() {
+        return false;
+    }
+    GlobBuilder::new(&normalized)
+        .case_insensitive(true)
+        .literal_separator(true)
+        .backslash_escape(false)
+        .build()
+        .is_ok()
+}
+
 fn normalize_path_for_glob(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
