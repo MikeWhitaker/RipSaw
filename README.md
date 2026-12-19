@@ -7,7 +7,9 @@ grouped result pane, plus a 64-bit Total Commander content plugin named
 
 ![UltimateSearch dark-theme result view](docs/ultimate-search.png)
 
-The window follows the active Windows light/dark theme.
+By default the window follows the active Windows light/dark theme. The
+built-in light and dark palettes are always available, and local
+VS Code-compatible themes can be selected from Preferences.
 
 The examples below use `C:\Data\Repos\UltimateSearch` as the checkout path;
 substitute your own clone path if it differs.
@@ -176,6 +178,102 @@ on another key if you still want the native dialog.
   header keeps its match count; double-click still opens the file.
 - **Summary bar:** files searched, matched files, hits, unreadable files, and
   elapsed time.
+- **Preferences:** the top menu bar's **Preferences** item opens a dialog with
+  an **Appearance** section (theme picker and **Reload themes**), the resolved
+  editor, and the suggestion-history file location. **Clear history** removes
+  all remembered completion values.
+
+### Themes
+
+**System (follow Windows)** is the default appearance and keeps tracking the
+Windows light/dark setting. **UltimateSearch Light** and **UltimateSearch
+Dark** use the built-in palettes, and any local VS Code color theme can be
+added as a `.json` file.
+
+To install a VS Code theme, copy its color-theme `.json` file (for example
+One Dark Pro, Dracula, Nord, GitHub Light, or Solarized Light) into either:
+
+1. `themes\` next to `UltimateSearch.exe`, or
+2. `%LOCALAPPDATA%\UltimateSearch\themes\`.
+
+The copy next to the exe wins when the same file name exists in both folders.
+A missing folder is normal and ignored. The expected file shape is the
+standard VS Code color-theme JSON:
+
+```json
+{
+  "$schema": "vscode://schemas/color-theme",
+  "name": "Example",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#1e1e1e",
+    "foreground": "#d4d4d4"
+  },
+  "tokenColors": []
+}
+```
+
+Open **Preferences** from the top menu bar and pick a theme in the
+**Appearance** combo box. The picker shows the theme's `name` (or the file
+name stem if `name` is missing) and marks the theme as Dark or Light. The
+choice applies immediately. **Reload themes** rescans both folders in case
+you added or removed files; restarting is not required.
+
+The selection is persisted in `UltimateSearch.appearance.ini` next to the exe,
+using `%LOCALAPPDATA%\UltimateSearch\` when the exe folder is not writable.
+The file is a small UTF-8 INI:
+
+```ini
+[Appearance]
+Theme=One Dark Pro.json
+```
+
+Built-in selections are stored as `System`, `Light`, and `Dark`; a VS Code
+theme is stored by file name.
+
+Theme discovery runs at startup and when **Reload themes** is clicked. Theme
+files are read only at those times; there is no filesystem watcher and no
+per-file parsing per frame.
+
+The app reads the workbench `colors` map. `tokenColors` is currently ignored,
+so syntax token colors do not affect the result pane yet. `name` is used for
+the picker label and `type` selects dark/light. If `type` is missing, the
+luminance of `editor.background` decides the polarity; if that is missing too,
+the theme is treated as dark. Colors accept `#RGB`, `#RGBA`, `#RRGGBB`, and
+`#RRGGBBAA` (case-insensitive); invalid values are ignored.
+
+The main workbench keys mapped into the app palette are:
+
+- Surfaces: `editor.background`, `sideBar.background`, `input.background`,
+  `list.hoverBackground`, `list.activeSelectionBackground`
+- Text: `foreground`, `editor.foreground`, `descriptionForeground`,
+  `disabledForeground`
+- Borders and focus: `input.border`, `panel.border`, `contrastBorder`,
+  `focusBorder`
+- Buttons: `button.background`, `button.hoverBackground`,
+  `button.foreground`, `button.secondaryBackground`,
+  `button.secondaryHoverBackground`, `button.border`
+- Highlights and callouts: `editor.findMatchBackground`,
+  `editor.findMatchForeground`, `errorForeground`,
+  `inputValidation.errorBackground`, `editorWarning.foreground`,
+  `inputValidation.warningBackground`, `notifications.infoBackground`
+- Result details: `editorLineNumber.foreground`,
+  `editorCodeLens.foreground`, `textLink.foreground`
+
+Missing keys start from the built-in dark or light palette for the resolved
+type. Dependent surfaces and accents are derived from the available keys
+(for example, a missing sidebar color is derived from `editor.background`,
+and missing selection backgrounds are blended from the accent and panel
+color). Translucent colors are composited over their background. If a theme
+value would make text unreadable or have too little contrast, that field falls
+back to the built-in palette instead of producing an unusable result.
+
+Invalid JSON files are skipped during discovery. A missing or corrupt
+`UltimateSearch.appearance.ini` falls back to **System (follow Windows)**.
+If the selected theme file is removed or becomes invalid, the app also falls
+back to System without showing a blocking error. Explicit Light/Dark or file
+themes are not overwritten when Windows changes its theme; System continues
+to follow Windows and keeps the title bar in sync.
 
 ### Inline completion and history
 
@@ -308,13 +406,16 @@ python .\scripts\test_wdx.py
 
 Current verification:
 
-- **67 Rust tests pass**: 27 core tests (context grouping, regex/literal/fuzzy,
+- **77 Rust tests pass**: 27 core tests (context grouping, regex/literal/fuzzy,
   filters, UTF-16, binary handling, cache, first-match-only) plus 6 plugin
-  tests and 34 app tests (including inline-completion candidate generation,
+  tests and 44 app tests (including inline-completion candidate generation,
   glob segment preservation, ranking/caps, history escaping and round-trip,
   temp-dir path resolution, directory completion, live extension/noise
   context, Tab/Shift+Tab/Esc/Enter and caret interaction in the text-field
-  widget, and launching a `.cmd` editor through the placeholder template).
+  widget, launching a `.cmd` editor through the placeholder template, hex
+  color parsing, VS Code key mapping and partial-theme derivation, theme
+  discovery precedence and persistence, built-in selection/fallback behavior,
+  and the Preferences dialog fitting the 780x480 minimum window).
 - `scripts\test_wdx.py` passes. It loads a copy of `dist\rg_tc.wdx64` with its
   sidecar INI from a temp directory and checks field enumeration, SDK return
   values, `FirstMatch`/`Matches`, UTF-16 and Unicode paths, binary files,

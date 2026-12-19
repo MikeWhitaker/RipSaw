@@ -7,10 +7,9 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::settings::{strip_quotes, strip_verbatim_prefix};
+use crate::storage;
 
 /// Name of the human-readable UTF-8 history file stored next to the exe
 /// (or under `%LOCALAPPDATA%\UltimateSearch\` as a fallback).
@@ -136,6 +135,14 @@ impl History {
             HistoryField::Include => &self.include,
             HistoryField::Exclude => &self.exclude,
         }
+    }
+
+    /// Total number of remembered values across all fields.
+    pub fn total_entries(&self) -> usize {
+        ALL_FIELDS
+            .into_iter()
+            .map(|field| self.entries(field).len())
+            .sum()
     }
 
     fn entries_mut(&mut self, field: HistoryField) -> &mut Vec<String> {
@@ -265,7 +272,7 @@ impl History {
     /// Persist atomically, ignoring all I/O errors.
     pub fn save(&self, path: &Path) {
         let contents = self.serialize();
-        write_atomic(path, &contents);
+        storage::write_atomic(path, &contents);
     }
 }
 
@@ -297,12 +304,7 @@ pub fn resolve_history_path(
     exe_dir: Option<&Path>,
     local_app_data: Option<&Path>,
 ) -> Option<PathBuf> {
-    if let Some(dir) = exe_dir {
-        if directory_is_writable(dir) {
-            return Some(dir.join(HISTORY_FILE_NAME));
-        }
-    }
-    local_app_data.map(|base| base.join("UltimateSearch").join(HISTORY_FILE_NAME))
+    storage::resolve_state_path(HISTORY_FILE_NAME, exe_dir, local_app_data)
 }
 
 /// Resolve the production history path and make sure the fallback directory
@@ -317,58 +319,6 @@ pub fn default_history_path() -> Option<PathBuf> {
         let _ = fs::create_dir_all(parent);
     }
     Some(path)
-}
-
-fn directory_is_writable(dir: &Path) -> bool {
-    if !dir.is_dir() {
-        return false;
-    }
-    static PROBE_COUNTER: AtomicU64 = AtomicU64::new(0);
-    let counter = PROBE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_nanos());
-    let probe = dir.join(format!(
-        ".UltimateSearch.history.probe.{}.{}.{}",
-        std::process::id(),
-        counter,
-        stamp
-    ));
-    match fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(_) => {
-            let _ = fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
-}
-
-fn write_atomic(path: &Path, contents: &str) {
-    let Some(parent) = path.parent() else {
-        return;
-    };
-    if !parent.as_os_str().is_empty() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let Some(file_name) = path.file_name() else {
-        return;
-    };
-    let temp = parent.join(format!(
-        "{}.tmp.{}",
-        file_name.to_string_lossy(),
-        std::process::id()
-    ));
-    if fs::write(&temp, contents.as_bytes()).is_err() {
-        let _ = fs::remove_file(&temp);
-        return;
-    }
-    if fs::rename(&temp, path).is_err() {
-        let _ = fs::remove_file(&temp);
-    }
 }
 
 fn escape_value(value: &str) -> String {

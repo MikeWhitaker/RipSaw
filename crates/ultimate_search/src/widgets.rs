@@ -9,9 +9,9 @@ use eframe::egui::{
 
 use crate::suggestions::Suggestion;
 use crate::theme::{
-    Palette, BUTTON_PAD_X, CHIP_HEIGHT, CHIP_ICON_GAP, CHIP_ICON_SLOT, CHIP_PAD_X, FIELD_PAD_X,
-    FOCUS_RING_EXPAND, FOCUS_RING_WIDTH, FONT_BUTTON, FONT_SMALL, FONT_UI, HAIRLINE_WIDTH,
-    KEY_CAP_HEIGHT, RADIUS_CHIP, RADIUS_CONTROL, SPACE_1,
+    Palette, BUTTON_PAD_X, CHIP_HEIGHT, CHIP_ICON_GAP, CHIP_ICON_SLOT, CHIP_PAD_X, CONTROL_HEIGHT,
+    FIELD_PAD_X, FOCUS_RING_EXPAND, FOCUS_RING_WIDTH, FONT_BUTTON, FONT_SMALL, FONT_UI,
+    HAIRLINE_WIDTH, KEY_CAP_HEIGHT, RADIUS_CHIP, RADIUS_CONTROL, SPACE_1, SPACE_2,
 };
 
 const SEGMENT_GAP: f32 = 2.0;
@@ -178,6 +178,57 @@ fn with_tooltip(response: Response, tooltip: Option<&str>) -> Response {
         Some(text) if !text.is_empty() => response.on_hover_text(text),
         _ => response,
     }
+}
+
+/// A compact text button for menus, sized from its label.
+pub fn menu_bar_item(ui: &mut Ui, label: &str, palette: &Palette) -> Response {
+    let font = ui_font(FONT_BUTTON);
+    let text = layout_text(ui, label, &font, palette.text);
+    let size = Vec2::new(text.size().x + 2.0 * SPACE_2, CHIP_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = response.hovered();
+    let pressed = response.is_pointer_button_down_on();
+    let focused = response.has_focus();
+    let fill = if pressed {
+        palette.button_active
+    } else if hovered || focused {
+        palette.button_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    if fill != Color32::TRANSPARENT {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(RADIUS_CHIP), fill);
+    }
+    let color = if hovered || pressed || focused {
+        palette.text_strong
+    } else {
+        palette.text
+    };
+    let text = layout_text(ui, label, &font, color);
+    let pos = Pos2::new(rect.left() + SPACE_2, rect.center().y - text.size().y * 0.5);
+    ui.painter().galley(pos, text, color);
+    if focused {
+        paint_focus_ring(ui, rect, RADIUS_CHIP, palette);
+    }
+    pointer_if_hovered(ui, &response, true);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    response
+}
+
+/// An action button sized from its label, for dialogs and compact rows.
+pub fn sized_button(
+    ui: &mut Ui,
+    label: &str,
+    role: ButtonRole,
+    enabled: bool,
+    palette: &Palette,
+    tooltip: Option<&str>,
+) -> Response {
+    let text = layout_text(ui, label, &ui_font(FONT_BUTTON), Color32::WHITE);
+    let width = (text.size().x + 2.0 * BUTTON_PAD_X).max(64.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::hover());
+    action_button(ui, rect, label, role, enabled, palette, tooltip)
 }
 
 /// A primary or secondary action button with fixed geometry and explicit states.

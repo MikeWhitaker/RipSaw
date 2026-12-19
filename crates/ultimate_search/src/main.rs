@@ -5,8 +5,10 @@ mod open;
 #[cfg(feature = "perf-instrument")]
 mod perf;
 mod settings;
+mod storage;
 mod suggestions;
 mod theme;
+mod themes;
 mod widgets;
 
 fn main() -> Result<(), eframe::Error> {

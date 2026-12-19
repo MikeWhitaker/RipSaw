@@ -25,6 +25,7 @@ use crate::theme::{
     FONT_TITLE, FONT_UI, HAIRLINE_WIDTH, KEY_CAP_HEIGHT, RADIUS_BAR, RADIUS_CONTAINER,
     RADIUS_CONTROL, RADIUS_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SUMMARY_HEIGHT,
 };
+use crate::themes::{self, ResolvedTheme, ThemeChoice, ThemeFile, ThemeSelection};
 use crate::widgets::{self, ButtonRole, FieldCompletionState};
 
 const MAX_MESSAGES_PER_FRAME: usize = 512;
@@ -54,6 +55,27 @@ struct ControlActions {
     start_search: bool,
     cancel_search: bool,
     open_selected: bool,
+}
+
+/// Everything the Preferences window needs to render one frame. Keeping this
+/// data separate makes the dialog layout testable without an app instance.
+struct PreferenceData {
+    palette: Palette,
+    editor_label: String,
+    history_path: Option<String>,
+    history_count: usize,
+    appearance_selection: ThemeSelection,
+    theme_choices: Vec<ThemeChoice>,
+    theme_count: usize,
+    theme_folders_text: String,
+}
+
+#[derive(Default)]
+struct PreferenceActions {
+    picked_theme: Option<ThemeSelection>,
+    reload_themes: bool,
+    clear_history: bool,
+    close_requested: bool,
 }
 
 enum SearchMessage {
@@ -198,11 +220,16 @@ pub struct UltimateSearchApp {
     scroll_to_top: bool,
     focus_search: bool,
     filters_open: bool,
+    preferences_open: bool,
     history: History,
     history_path: Option<PathBuf>,
     suggestions: SuggestionState,
 
     editor: Option<ResolvedEditor>,
+    appearance_selection: ThemeSelection,
+    appearance_path: Option<PathBuf>,
+    themes: Vec<ThemeFile>,
+    theme_folders: Vec<PathBuf>,
     dark: bool,
     palette: Palette,
     window_theme_applied: Option<bool>,
@@ -232,11 +259,32 @@ impl UltimateSearchApp {
         #[cfg(feature = "perf-instrument")]
         crate::perf::log("app_new_start", "");
         theme::configure(&cc.egui_ctx);
-        let dark = cc
-            .egui_ctx
-            .system_theme()
-            .map_or_else(theme::windows_is_dark, |theme| theme == Theme::Dark);
-        let palette = Palette::for_dark(dark);
+        let appearance_path = themes::default_appearance_path();
+        let mut appearance_selection = appearance_path
+            .as_deref()
+            .map(ThemeSelection::load)
+            .unwrap_or(ThemeSelection::System);
+        let (theme_folders, themes) = themes::default_theme_catalog();
+        let resolved = themes::resolve_selection(&appearance_selection, &themes);
+        let (dark, palette, fixed) = match resolved {
+            ResolvedTheme::System => {
+                let dark = cc
+                    .egui_ctx
+                    .system_theme()
+                    .map_or_else(theme::windows_is_dark, |theme| theme == Theme::Dark);
+                (dark, Palette::for_dark(dark), false)
+            }
+            ResolvedTheme::BuiltIn { dark } => (dark, Palette::for_dark(dark), true),
+            ResolvedTheme::File(file) => {
+                let palette = file.palette();
+                (palette.dark, palette, true)
+            }
+        };
+        // A selected file theme that is missing or invalid resolves to System.
+        if !fixed {
+            appearance_selection = ThemeSelection::System;
+        }
+        theme::apply_appearance(&cc.egui_ctx, &palette, fixed, dark);
         let filters_open = startup.warning.is_some();
         let history_path = suggestions::default_history_path();
         let history = history_path
@@ -275,10 +323,15 @@ impl UltimateSearchApp {
             scroll_to_top: false,
             focus_search: true,
             filters_open,
+            preferences_open: false,
             history,
             history_path,
             suggestions: SuggestionState::new(),
             editor: startup.editor,
+            appearance_selection,
+            appearance_path,
+            themes,
+            theme_folders,
             dark,
             palette,
             window_theme_applied: None,
@@ -314,18 +367,76 @@ impl UltimateSearchApp {
     }
 
     fn sync_theme(&mut self, ctx: &Context) {
-        let dark = ctx.theme() == Theme::Dark;
-        if dark != self.dark {
-            self.dark = dark;
-            self.palette = Palette::for_dark(dark);
+        if matches!(self.appearance_selection, ThemeSelection::System) {
+            // Follow Windows exactly as before: egui's resolved theme drives
+            // both the palette and the viewport title-bar theme.
+            let dark = ctx.theme() == Theme::Dark;
+            if dark != self.dark {
+                self.dark = dark;
+                self.palette = Palette::for_dark(dark);
+            }
+            if self.window_theme_applied != Some(dark) {
+                self.window_theme_applied = Some(dark);
+                self.send_window_theme(ctx, dark);
+            }
+        } else {
+            // An explicit theme is fixed; OS theme changes must not overwrite
+            // it. Keep the title bar aligned with the resolved theme type.
+            let dark = self.dark;
+            if self.window_theme_applied != Some(dark) {
+                self.window_theme_applied = Some(dark);
+                self.send_window_theme(ctx, dark);
+            }
         }
-        if self.window_theme_applied != Some(dark) {
-            ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark {
-                egui::SystemTheme::Dark
-            } else {
-                egui::SystemTheme::Light
-            }));
-            self.window_theme_applied = Some(dark);
+    }
+
+    fn send_window_theme(&self, ctx: &Context, dark: bool) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if dark {
+            egui::SystemTheme::Dark
+        } else {
+            egui::SystemTheme::Light
+        }));
+    }
+
+    /// Re-resolve the selected appearance and apply it to both the app palette
+    /// and egui's own visuals. A missing/invalid file selection falls back to
+    /// System.
+    fn apply_appearance(&mut self, ctx: &Context) {
+        let (dark, palette, fixed) =
+            match themes::resolve_selection(&self.appearance_selection, &self.themes) {
+                ResolvedTheme::System => {
+                    let dark = ctx
+                        .system_theme()
+                        .map_or_else(theme::windows_is_dark, |theme| theme == Theme::Dark);
+                    (dark, Palette::for_dark(dark), false)
+                }
+                ResolvedTheme::BuiltIn { dark } => (dark, Palette::for_dark(dark), true),
+                ResolvedTheme::File(file) => {
+                    let palette = file.palette();
+                    (palette.dark, palette, true)
+                }
+            };
+        if !fixed {
+            self.appearance_selection = ThemeSelection::System;
+        }
+        self.dark = dark;
+        self.palette = palette;
+        theme::apply_appearance(ctx, &palette, fixed, dark);
+    }
+
+    /// Rescan the theme folders. The selected theme is re-resolved, so a theme
+    /// that disappeared or became invalid falls back to System immediately.
+    fn reload_themes(&mut self, ctx: &Context) {
+        let (folders, themes) = themes::default_theme_catalog();
+        self.theme_folders = folders;
+        self.themes = themes;
+        self.apply_appearance(ctx);
+        ctx.request_repaint();
+    }
+
+    fn persist_appearance(&self) {
+        if let Some(path) = &self.appearance_path {
+            self.appearance_selection.save(path);
         }
     }
 
@@ -748,6 +859,85 @@ impl UltimateSearchApp {
                 })
             }
         }
+    }
+
+    fn render_menu_bar(&mut self, ctx: &Context) {
+        let palette = self.palette;
+        egui::TopBottomPanel::top("menu_bar")
+            .resizable(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(palette.app_bg)
+                    .inner_margin(Margin::symmetric(SPACE_3 as i8, 0)),
+            )
+            .show(ctx, |ui| {
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), CONTROL_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_1;
+                        let response = widgets::menu_bar_item(ui, "Preferences", &palette);
+                        if widgets::activated(ui, &response) {
+                            self.preferences_open = true;
+                        }
+                    },
+                );
+            });
+    }
+
+    fn render_preferences_window(&mut self, ctx: &Context) {
+        if !self.preferences_open {
+            return;
+        }
+        let data = PreferenceData {
+            palette: self.palette,
+            editor_label: self
+                .editor
+                .as_ref()
+                .map_or("System default", |editor| editor.label.as_str())
+                .to_owned(),
+            history_path: self
+                .history_path
+                .as_ref()
+                .map(|path| path.display().to_string()),
+            history_count: self.history.total_entries(),
+            appearance_selection: self.appearance_selection.clone(),
+            theme_choices: themes::theme_choices(&self.themes),
+            theme_count: self.themes.len(),
+            theme_folders_text: self
+                .theme_folders
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join("\n"),
+        };
+        let mut open = self.preferences_open;
+        let actions = preferences_window(ctx, &mut open, &data);
+        if actions.reload_themes {
+            self.reload_themes(ctx);
+        }
+        if let Some(selection) = actions.picked_theme {
+            self.appearance_selection = selection;
+            self.apply_appearance(ctx);
+            self.persist_appearance();
+            ctx.request_repaint();
+        }
+        if actions.clear_history {
+            self.clear_history();
+        }
+        self.preferences_open = open;
+    }
+
+    fn clear_history(&mut self) {
+        self.history = History::default();
+        if let Some(path) = &self.history_path {
+            self.history.save(path);
+        }
+        self.suggestions.find_field = FieldCompletionState::default();
+        self.suggestions.root_field = FieldCompletionState::default();
+        self.suggestions.file_name_field = FieldCompletionState::default();
+        self.suggestions.include_field = FieldCompletionState::default();
+        self.suggestions.exclude_field = FieldCompletionState::default();
     }
 
     fn active_filter_count(&self) -> usize {
@@ -1713,6 +1903,7 @@ impl eframe::App for UltimateSearchApp {
         let perf_poll_ms = perf_poll_started.elapsed().as_secs_f64() * 1000.0;
 
         let mut actions = ControlActions::default();
+        self.render_menu_bar(ctx);
         egui::TopBottomPanel::top("search_controls")
             .resizable(false)
             .frame(
@@ -1753,6 +1944,7 @@ impl eframe::App for UltimateSearchApp {
             .show(ctx, |ui| {
                 open_request = self.render_results(ui);
             });
+        self.render_preferences_window(ctx);
         #[cfg(feature = "perf-instrument")]
         let perf_render_ms = perf_render_started.elapsed().as_secs_f64() * 1000.0;
         #[cfg(feature = "perf-instrument")]
@@ -1808,6 +2000,191 @@ impl eframe::App for UltimateSearchApp {
             }
         }
     }
+}
+
+fn preferences_window(ctx: &Context, open: &mut bool, data: &PreferenceData) -> PreferenceActions {
+    let palette = data.palette;
+    let mut actions = PreferenceActions::default();
+    let current_theme_label = data
+        .theme_choices
+        .iter()
+        .find(|choice| choice.selection == data.appearance_selection)
+        .map_or_else(
+            || "System (follow Windows)".to_owned(),
+            |choice| choice.label.clone(),
+        );
+    let default_pos = ctx.screen_rect().center() - Vec2::new(260.0, 200.0);
+    egui::Window::new("Preferences")
+        .id(egui::Id::new("preferences_window"))
+        .open(open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(520.0)
+        .default_pos(default_pos)
+        .frame(
+            egui::Frame::new()
+                .fill(palette.panel_bg)
+                .stroke(Stroke::new(HAIRLINE_WIDTH, palette.border))
+                .corner_radius(CornerRadius::same(RADIUS_CONTAINER))
+                .inner_margin(Margin::symmetric(SPACE_2 as i8, SPACE_1 as i8))
+                .shadow(egui::epaint::Shadow::NONE),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(ui.available_width().max(440.0));
+            preference_heading(ui, "APPEARANCE", &palette);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Theme")
+                        .font(widgets::ui_font(FONT_SMALL))
+                        .color(palette.muted),
+                );
+                egui::ComboBox::from_id_salt("appearance_theme")
+                    .selected_text(
+                        RichText::new(&current_theme_label)
+                            .font(widgets::ui_font(FONT_UI))
+                            .color(palette.text_strong),
+                    )
+                    .width(300.0)
+                    .show_ui(ui, |ui| {
+                        for choice in &data.theme_choices {
+                            let selected = choice.selection == data.appearance_selection;
+                            if ui.selectable_label(selected, &choice.label).clicked() {
+                                actions.picked_theme = Some(choice.selection.clone());
+                            }
+                        }
+                    });
+                let reload = widgets::sized_button(
+                    ui,
+                    "Reload themes",
+                    ButtonRole::Secondary,
+                    true,
+                    &palette,
+                    Some("Rescan the theme folders"),
+                );
+                if widgets::activated(ui, &reload) {
+                    actions.reload_themes = true;
+                }
+            });
+            let theme_summary = match data.theme_count {
+                0 => "No file themes found.".to_owned(),
+                1 => "1 file theme loaded.".to_owned(),
+                count => format!("{count} file themes loaded."),
+            };
+            let summary = ui.label(
+                RichText::new(theme_summary)
+                    .font(widgets::ui_font(FONT_SMALL))
+                    .color(palette.muted),
+            );
+            if !data.theme_folders_text.is_empty() {
+                summary.on_hover_text(format!("Theme folders:\n{}", data.theme_folders_text));
+            }
+            ui.add_space(SPACE_1);
+            preference_divider(ui, &palette);
+
+            preference_heading(ui, "EDITOR", &palette);
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Open with")
+                        .font(widgets::ui_font(FONT_SMALL))
+                        .color(palette.muted),
+                );
+                ui.label(
+                    RichText::new(&data.editor_label)
+                        .font(widgets::ui_font(FONT_UI))
+                        .color(palette.text_strong),
+                );
+            });
+            ui.add_space(SPACE_1);
+            ui.label(
+                RichText::new("Configure [Editor] Command in UltimateSearch.ini next to the app.")
+                    .font(widgets::ui_font(FONT_SMALL))
+                    .color(palette.muted),
+            );
+            ui.add_space(SPACE_1);
+            preference_divider(ui, &palette);
+
+            preference_heading(ui, "SUGGESTION HISTORY", &palette);
+            let history_summary = match data.history_count {
+                0 => "No remembered values yet.".to_owned(),
+                1 => "1 remembered value, stored locally.".to_owned(),
+                count => format!("{count} remembered values, stored locally."),
+            };
+            ui.label(
+                RichText::new(history_summary)
+                    .font(widgets::ui_font(FONT_SMALL))
+                    .color(palette.muted),
+            );
+            ui.add_space(SPACE_1);
+            if let Some(path) = &data.history_path {
+                egui::Frame::new()
+                    .fill(palette.field_bg)
+                    .stroke(Stroke::new(HAIRLINE_WIDTH, palette.border))
+                    .corner_radius(CornerRadius::same(RADIUS_CONTROL))
+                    .inner_margin(Margin::symmetric(SPACE_2 as i8, SPACE_1 as i8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add(
+                            Label::new(
+                                RichText::new(path)
+                                    .font(FontId::monospace(FONT_SMALL))
+                                    .color(palette.text),
+                            )
+                            .wrap()
+                            .selectable(false),
+                        );
+                    });
+            } else {
+                ui.label(
+                    RichText::new("History persistence is unavailable on this system.")
+                        .font(widgets::ui_font(FONT_SMALL))
+                        .color(palette.muted),
+                );
+            }
+            ui.add_space(SPACE_1);
+            let clear = widgets::sized_button(
+                ui,
+                "Clear history",
+                ButtonRole::Secondary,
+                data.history_count > 0,
+                &palette,
+                Some("Remove all remembered completion values"),
+            );
+            if widgets::activated(ui, &clear) {
+                actions.clear_history = true;
+            }
+            ui.add_space(SPACE_2);
+            preference_divider(ui, &palette);
+            ui.add_space(SPACE_1);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close =
+                    widgets::sized_button(ui, "Close", ButtonRole::Primary, true, &palette, None);
+                if widgets::activated(ui, &close) {
+                    actions.close_requested = true;
+                }
+            });
+        });
+    if actions.close_requested {
+        *open = false;
+    }
+    actions
+}
+
+fn preference_heading(ui: &mut Ui, label: &str, palette: &Palette) {
+    ui.label(
+        RichText::new(label)
+            .font(widgets::ui_font(FONT_SMALL))
+            .color(palette.muted),
+    );
+    ui.add_space(SPACE_1);
+}
+
+fn preference_divider(ui: &mut Ui, palette: &Palette) {
+    let (_, rect) = ui.allocate_space(Vec2::new(ui.available_width(), 1.0));
+    ui.painter().hline(
+        rect.x_range(),
+        rect.center().y,
+        Stroke::new(HAIRLINE_WIDTH, palette.border),
+    );
 }
 
 fn live_file_glob_candidates(
@@ -2422,6 +2799,48 @@ mod tests {
         assert_eq!(file_name, "guide.md");
         assert_eq!(directories, format!("docs{}", std::path::MAIN_SEPARATOR));
         assert_eq!(relative_path(&file, None), file.as_path());
+    }
+
+    #[test]
+    fn preferences_window_fits_the_minimum_window_size() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        let mut open = true;
+        let data = PreferenceData {
+            palette: Palette::for_dark(true),
+            editor_label: "Sublime Text".to_owned(),
+            history_path: Some(
+                r"C:\Users\Example\AppData\Local\UltimateSearch\UltimateSearch.history.ini"
+                    .to_owned(),
+            ),
+            history_count: 12,
+            appearance_selection: ThemeSelection::System,
+            theme_choices: themes::theme_choices(&[]),
+            theme_count: 0,
+            theme_folders_text:
+                "C:\\themes\nC:\\Users\\Example\\AppData\\Local\\UltimateSearch\\themes".to_owned(),
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(780.0, 480.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let _ = ctx.run(input.clone(), |ctx| {
+                let _ = preferences_window(ctx, &mut open, &data);
+            });
+        }
+        let rect = ctx
+            .memory(|memory| memory.area_rect(egui::Id::new("preferences_window")))
+            .expect("preferences window should have an area");
+        assert!(
+            rect.top() >= screen.top() && rect.bottom() <= screen.bottom(),
+            "preferences window height must fit 780x480: {rect:?} outside {screen:?}"
+        );
+        assert!(
+            rect.left() >= screen.left() && rect.right() <= screen.right(),
+            "preferences window width must fit 780x480: {rect:?} outside {screen:?}"
+        );
     }
 
     #[test]

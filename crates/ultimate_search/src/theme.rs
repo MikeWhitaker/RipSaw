@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use eframe::egui::{
     self, Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Shadow,
-    Stroke, TextStyle, Theme, Visuals,
+    Stroke, TextStyle, Theme, ThemePreference, Visuals,
 };
 
 use winreg::enums::HKEY_CURRENT_USER;
@@ -48,7 +48,7 @@ pub const FOCUS_RING_WIDTH: f32 = 1.5;
 pub const HAIRLINE_WIDTH: f32 = 1.0;
 
 /// Colours shared by egui widgets, custom controls, and the painted result rows.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub dark: bool,
     /// Calm canvas behind the results pane.
@@ -190,6 +190,12 @@ pub fn windows_is_dark() -> bool {
 
 pub fn configure(ctx: &Context) {
     install_fonts(ctx);
+    apply_builtin_styles(ctx);
+}
+
+/// Install the style rules shared by both built-in themes: spacing, text
+/// styles, and the visuals derived from the built-in light/dark palettes.
+pub fn apply_builtin_styles(ctx: &Context) {
     for theme in [Theme::Light, Theme::Dark] {
         let palette = Palette::for_dark(theme == Theme::Dark);
         ctx.style_mut_of(theme, |style| {
@@ -231,6 +237,27 @@ pub fn configure(ctx: &Context) {
                 FontId::new(FONT_CODE, FontFamily::Monospace),
             );
         });
+    }
+}
+
+/// Apply an effective appearance to the egui context.
+///
+/// A fixed light/dark theme forces egui's theme preference and installs the
+/// palette-derived visuals for that theme, so OS theme changes cannot
+/// overwrite it. `System` restores the built-in styles and hands control back
+/// to egui's system-theme following.
+pub fn apply_appearance(ctx: &Context, palette: &Palette, fixed: bool, dark: bool) {
+    apply_builtin_styles(ctx);
+    if fixed {
+        let theme = if dark { Theme::Dark } else { Theme::Light };
+        ctx.set_theme(if dark {
+            ThemePreference::Dark
+        } else {
+            ThemePreference::Light
+        });
+        ctx.set_visuals_of(theme, make_visuals(palette));
+    } else {
+        ctx.set_theme(ThemePreference::System);
     }
 }
 

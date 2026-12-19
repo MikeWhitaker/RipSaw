@@ -19,6 +19,7 @@ perf-instrument = []
 rg_search_core = { path = "../rg_search_core" }
 eframe.workspace = true
 rfd.workspace = true
+serde_json.workspace = true
 winreg.workspace = true
 
 [target.'cfg(windows)'.build-dependencies]
