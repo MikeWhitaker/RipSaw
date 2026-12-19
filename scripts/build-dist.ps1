@@ -30,6 +30,7 @@ try {
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
     Copy-Item (Join-Path $root 'target\release\rg_tc.dll') (Join-Path $dist 'rg_tc.wdx64') -Force
     Copy-Item (Join-Path $root 'target\release\UltimateSearch.exe') (Join-Path $dist 'UltimateSearch.exe') -Force
+    Copy-Item (Join-Path $root 'crates\ultimate_search\assets\themes\THIRD_PARTY_NOTICES.md') (Join-Path $dist 'THIRD-PARTY-NOTICES.md') -Force
 
     foreach ($name in 'rg_tc.ini', 'UltimateSearch.ini', 'usercmd-ultimate-search.ini') {
         $target = Join-Path $dist $name
@@ -42,6 +43,7 @@ try {
     Write-Host 'Built:'
     Write-Host "  Total Commander plugin: $(Join-Path $dist 'rg_tc.wdx64')"
     Write-Host "  Standalone app:        $(Join-Path $dist 'UltimateSearch.exe')"
+    Write-Host "  Theme notices:         $(Join-Path $dist 'THIRD-PARTY-NOTICES.md')"
     Write-Host ''
     Write-Host 'Add the plugin in 64-bit Total Commander:'
     Write-Host '  Configuration -> Options -> Plugins -> Content plugins (.WDX) -> Add'

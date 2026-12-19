@@ -26,6 +26,82 @@ pub const APPEARANCE_FILE_NAME: &str = "UltimateSearch.appearance.ini";
 const THEMES_DIR_NAME: &str = "themes";
 const LOCAL_APP_DIR_NAME: &str = "UltimateSearch";
 
+/// Popular themes embedded in the executable so they are available without a
+/// download. Local files with the same file name override these entries.
+/// Licenses and upstream sources are listed in
+/// `assets/themes/THIRD_PARTY_NOTICES.md`.
+const BUNDLED_THEMES: &[(&str, &str)] = &[
+    (
+        "Catppuccin-Frappe.json",
+        include_str!("../assets/themes/Catppuccin-Frappe.json"),
+    ),
+    (
+        "Catppuccin-Latte.json",
+        include_str!("../assets/themes/Catppuccin-Latte.json"),
+    ),
+    (
+        "Catppuccin-Macchiato.json",
+        include_str!("../assets/themes/Catppuccin-Macchiato.json"),
+    ),
+    (
+        "Catppuccin-Mocha.json",
+        include_str!("../assets/themes/Catppuccin-Mocha.json"),
+    ),
+    (
+        "Dracula.json",
+        include_str!("../assets/themes/Dracula.json"),
+    ),
+    (
+        "GitHub-Dark.json",
+        include_str!("../assets/themes/GitHub-Dark.json"),
+    ),
+    (
+        "GitHub-Light.json",
+        include_str!("../assets/themes/GitHub-Light.json"),
+    ),
+    (
+        "Gruvbox-Dark-Hard.json",
+        include_str!("../assets/themes/Gruvbox-Dark-Hard.json"),
+    ),
+    (
+        "Gruvbox-Dark-Medium.json",
+        include_str!("../assets/themes/Gruvbox-Dark-Medium.json"),
+    ),
+    (
+        "Gruvbox-Dark-Soft.json",
+        include_str!("../assets/themes/Gruvbox-Dark-Soft.json"),
+    ),
+    (
+        "Gruvbox-Light-Hard.json",
+        include_str!("../assets/themes/Gruvbox-Light-Hard.json"),
+    ),
+    (
+        "Gruvbox-Light-Medium.json",
+        include_str!("../assets/themes/Gruvbox-Light-Medium.json"),
+    ),
+    (
+        "Gruvbox-Light-Soft.json",
+        include_str!("../assets/themes/Gruvbox-Light-Soft.json"),
+    ),
+    ("Nord.json", include_str!("../assets/themes/Nord.json")),
+    (
+        "OneDarkPro.json",
+        include_str!("../assets/themes/OneDarkPro.json"),
+    ),
+    (
+        "TokyoNight-Dark.json",
+        include_str!("../assets/themes/TokyoNight-Dark.json"),
+    ),
+    (
+        "TokyoNight-Light.json",
+        include_str!("../assets/themes/TokyoNight-Light.json"),
+    ),
+    (
+        "TokyoNight-Storm.json",
+        include_str!("../assets/themes/TokyoNight-Storm.json"),
+    ),
+];
+
 /// Minimum contrast ratio accepted for text derived from theme colors.
 /// Stronger values are kept as-is; weaker ones fall back to the built-in
 /// palette for that field.
@@ -66,7 +142,8 @@ struct ThemeError;
 impl VscodeTheme {
     fn parse(text: &str) -> Result<Self, ThemeError> {
         let text = text.trim_start_matches('\u{feff}');
-        let root: Value = serde_json::from_str(text).map_err(|_| ThemeError)?;
+        let normalized = strip_jsonc(text);
+        let root: Value = serde_json::from_str(&normalized).map_err(|_| ThemeError)?;
         let object = root.as_object().ok_or(ThemeError)?;
 
         let name = object
@@ -319,12 +396,53 @@ fn default_theme_folders() -> Vec<PathBuf> {
     theme_folders(exe_dir.as_deref(), local_app_data.as_deref())
 }
 
-/// Discover local `.json` themes and return the searched folders alongside the
-/// parsed catalog. Missing folders and unreadable/invalid files are skipped.
+/// Discover local `.json` themes plus the bundled themes and return the
+/// searched folders alongside the parsed catalog. Missing folders and
+/// unreadable/invalid files are skipped.
 pub fn default_theme_catalog() -> (Vec<PathBuf>, Vec<ThemeFile>) {
     let folders = default_theme_folders();
-    let themes = discover_themes(&folders);
+    let themes = merge_bundled_themes(discover_themes(&folders));
     (folders, themes)
+}
+
+fn bundled_themes() -> Vec<ThemeFile> {
+    BUNDLED_THEMES
+        .iter()
+        .filter_map(|(file_name, text)| {
+            let theme = VscodeTheme::parse(text).ok()?;
+            let display_name = theme.display_name(file_name);
+            Some(ThemeFile {
+                file_name: (*file_name).to_owned(),
+                display_name,
+                theme,
+            })
+        })
+        .collect()
+}
+
+/// Local files win over a bundled theme with the same file name.
+fn merge_bundled_themes(local: Vec<ThemeFile>) -> Vec<ThemeFile> {
+    let mut seen: HashSet<String> = local
+        .iter()
+        .map(|theme| theme.file_name.to_lowercase())
+        .collect();
+    let mut themes = local;
+    for theme in bundled_themes() {
+        if seen.insert(theme.file_name.to_lowercase()) {
+            themes.push(theme);
+        }
+    }
+    sort_themes(&mut themes);
+    themes
+}
+
+fn sort_themes(themes: &mut [ThemeFile]) {
+    themes.sort_by(|a, b| {
+        a.display_name
+            .to_lowercase()
+            .cmp(&b.display_name.to_lowercase())
+            .then_with(|| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()))
+    });
 }
 
 fn discover_themes(folders: &[PathBuf]) -> Vec<ThemeFile> {
@@ -359,12 +477,7 @@ fn discover_themes(folders: &[PathBuf]) -> Vec<ThemeFile> {
             }
         }
     }
-    themes.sort_by(|a, b| {
-        a.display_name
-            .to_lowercase()
-            .cmp(&b.display_name.to_lowercase())
-            .then_with(|| a.file_name.to_lowercase().cmp(&b.file_name.to_lowercase()))
-    });
+    sort_themes(&mut themes);
     themes
 }
 
@@ -410,6 +523,93 @@ fn type_from_background(color: Color32) -> ThemeType {
     } else {
         ThemeType::Dark
     }
+}
+
+/// Remove VS Code's JSONC allowances (line/block comments and trailing
+/// commas) so `serde_json` can read real-world theme files. String contents
+/// are copied verbatim.
+fn strip_jsonc(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut without_comments = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '"' {
+            without_comments.push(ch);
+            index += 1;
+            while index < chars.len() {
+                let inner = chars[index];
+                without_comments.push(inner);
+                index += 1;
+                if inner == '\\' {
+                    if index < chars.len() {
+                        without_comments.push(chars[index]);
+                        index += 1;
+                    }
+                } else if inner == '"' {
+                    break;
+                }
+            }
+        } else if ch == '/' && index + 1 < chars.len() && chars[index + 1] == '/' {
+            index += 2;
+            while index < chars.len() && chars[index] != '\n' && chars[index] != '\r' {
+                index += 1;
+            }
+            without_comments.push(' ');
+        } else if ch == '/' && index + 1 < chars.len() && chars[index + 1] == '*' {
+            index += 2;
+            while index + 1 < chars.len() && !(chars[index] == '*' && chars[index + 1] == '/') {
+                index += 1;
+            }
+            if index + 1 < chars.len() {
+                index += 2;
+            } else {
+                index = chars.len();
+            }
+            without_comments.push(' ');
+        } else {
+            without_comments.push(ch);
+            index += 1;
+        }
+    }
+
+    let chars: Vec<char> = without_comments.chars().collect();
+    let mut out = String::with_capacity(without_comments.len());
+    let mut index = 0;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch == '"' {
+            out.push(ch);
+            index += 1;
+            while index < chars.len() {
+                let inner = chars[index];
+                out.push(inner);
+                index += 1;
+                if inner == '\\' {
+                    if index < chars.len() {
+                        out.push(chars[index]);
+                        index += 1;
+                    }
+                } else if inner == '"' {
+                    break;
+                }
+            }
+            continue;
+        }
+        if ch == ',' {
+            let mut next = index + 1;
+            while next < chars.len() && chars[next].is_whitespace() {
+                next += 1;
+            }
+            if next < chars.len() && (chars[next] == '}' || chars[next] == ']') {
+                index += 1;
+                continue;
+            }
+        }
+        out.push(ch);
+        index += 1;
+    }
+    out
 }
 
 /// Parse `#RGB`, `#RGBA`, `#RRGGBB`, and `#RRGGBBAA` (case-insensitive).
@@ -1237,6 +1437,25 @@ mod tests {
                 .unwrap();
         assert_eq!(with_bom.name.as_deref(), Some("BOM"));
 
+        // VS Code theme files are JSONC in practice: comments and trailing
+        // commas are accepted, but comment-like text inside strings is not
+        // touched.
+        let jsonc = VscodeTheme::parse(
+            r##"{
+                // line comment
+                "name": "JSONC // not a comment",
+                "type": "dark", /* block comment */
+                "colors": {
+                    "editor.background": "#101010", // another comment
+                    "foreground": "#ffffff",
+                },
+            }"##,
+        )
+        .unwrap();
+        assert_eq!(jsonc.name.as_deref(), Some("JSONC // not a comment"));
+        assert_eq!(jsonc.palette().app_bg, rgb(0x10, 0x10, 0x10));
+        assert_eq!(jsonc.palette().text, rgb(0xff, 0xff, 0xff));
+
         let partial = VscodeTheme::parse(
             r##"{
                 "name": "Partial",
@@ -1345,6 +1564,129 @@ mod tests {
             local.path().join("UltimateSearch").join("absent"),
         ]);
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn bundled_themes_are_available_and_usable() {
+        let themes = bundled_themes();
+        for expected in [
+            "OneDarkPro.json",
+            "Dracula.json",
+            "Nord.json",
+            "GitHub-Light.json",
+            "GitHub-Dark.json",
+            "Catppuccin-Latte.json",
+            "Catppuccin-Frappe.json",
+            "Catppuccin-Macchiato.json",
+            "Catppuccin-Mocha.json",
+            "TokyoNight-Dark.json",
+            "TokyoNight-Storm.json",
+            "TokyoNight-Light.json",
+            "Gruvbox-Dark-Hard.json",
+            "Gruvbox-Dark-Medium.json",
+            "Gruvbox-Dark-Soft.json",
+            "Gruvbox-Light-Hard.json",
+            "Gruvbox-Light-Medium.json",
+            "Gruvbox-Light-Soft.json",
+        ] {
+            assert!(
+                themes.iter().any(|theme| theme.file_name == expected),
+                "missing bundled theme {expected}"
+            );
+        }
+
+        for (name, expected_type) in [
+            ("One Dark Pro", ThemeType::Dark),
+            ("Dracula", ThemeType::Dark),
+            ("Nord", ThemeType::Dark),
+            ("GitHub Light", ThemeType::Light),
+            ("GitHub Dark", ThemeType::Dark),
+            ("Catppuccin Latte", ThemeType::Light),
+            ("Catppuccin Mocha", ThemeType::Dark),
+            ("Tokyo Night", ThemeType::Dark),
+            ("Tokyo Night Storm", ThemeType::Dark),
+            ("Tokyo Night Light", ThemeType::Light),
+            ("Gruvbox Dark Medium", ThemeType::Dark),
+            ("Gruvbox Light Medium", ThemeType::Light),
+        ] {
+            let theme = themes
+                .iter()
+                .find(|theme| theme.display_name == name)
+                .unwrap_or_else(|| panic!("missing bundled theme {name}"));
+            assert_eq!(
+                theme.theme.theme_type, expected_type,
+                "wrong type for {name}"
+            );
+        }
+
+        match resolve_selection(
+            &ThemeSelection::File("Catppuccin-Latte.json".to_owned()),
+            &themes,
+        ) {
+            ResolvedTheme::File(file) => assert!(!file.palette().dark),
+            other => panic!("bundled file selection should resolve, got {other:?}"),
+        }
+
+        for theme in &themes {
+            let palette = theme.palette();
+            let name = &theme.display_name;
+            assert!(
+                readable(palette.text, palette.app_bg),
+                "{name}: text on app background"
+            );
+            assert!(
+                readable(palette.text, palette.panel_bg),
+                "{name}: text on panel background"
+            );
+            assert!(
+                readable(palette.muted, palette.app_bg),
+                "{name}: muted text on app background"
+            );
+            assert!(
+                readable(palette.text, palette.selected_bg),
+                "{name}: text on selected row"
+            );
+            assert!(
+                readable(palette.accent, palette.accent_soft),
+                "{name}: accent on soft selection"
+            );
+            assert!(
+                readable(palette.on_accent, palette.accent),
+                "{name}: on-accent text"
+            );
+            assert!(
+                readable(palette.match_fg, palette.match_bg),
+                "{name}: match highlight text"
+            );
+        }
+    }
+
+    #[test]
+    fn local_theme_overrides_a_bundled_theme_with_the_same_file_name() {
+        let local_theme = VscodeTheme::parse(
+            r##"{"name":"Local Override","type":"light","colors":{"editor.background":"#ffffff"}}"##,
+        )
+        .unwrap();
+        let local = vec![ThemeFile {
+            file_name: "OneDarkPro.json".to_owned(),
+            display_name: local_theme.display_name("OneDarkPro.json"),
+            theme: local_theme,
+        }];
+        let merged = merge_bundled_themes(local);
+        let one_dark = merged
+            .iter()
+            .find(|theme| theme.file_name == "OneDarkPro.json")
+            .unwrap();
+        assert_eq!(one_dark.display_name, "Local Override");
+        assert!(!one_dark.palette().dark);
+        assert_eq!(
+            merged
+                .iter()
+                .filter(|theme| theme.file_name == "OneDarkPro.json")
+                .count(),
+            1
+        );
+        assert!(merged.iter().any(|theme| theme.file_name == "Nord.json"));
     }
 
     #[test]

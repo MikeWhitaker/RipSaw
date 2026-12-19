@@ -2066,9 +2066,9 @@ fn preferences_window(ctx: &Context, open: &mut bool, data: &PreferenceData) -> 
                 }
             });
             let theme_summary = match data.theme_count {
-                0 => "No file themes found.".to_owned(),
-                1 => "1 file theme loaded.".to_owned(),
-                count => format!("{count} file themes loaded."),
+                0 => "No theme files available.".to_owned(),
+                1 => "1 theme file available.".to_owned(),
+                count => format!("{count} theme files available."),
             };
             let summary = ui.label(
                 RichText::new(theme_summary)

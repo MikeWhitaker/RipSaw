@@ -53,6 +53,7 @@ Generated deliverables:
 | `dist\rg_tc.ini` | Pattern sidecar read by the plugin (must stay next to the DLL) |
 | `dist\UltimateSearch.exe` | Standalone search window |
 | `dist\UltimateSearch.ini` | Optional editor command configuration |
+| `dist\THIRD-PARTY-NOTICES.md` | Sources and MIT license texts for the bundled themes |
 
 The build script does not overwrite an existing `dist\*.ini` during later
 builds, so local edits are preserved. Close `UltimateSearch.exe` before
@@ -187,18 +188,30 @@ on another key if you still want the native dialog.
 
 **System (follow Windows)** is the default appearance and keeps tracking the
 Windows light/dark setting. **UltimateSearch Light** and **UltimateSearch
-Dark** use the built-in palettes, and any local VS Code color theme can be
-added as a `.json` file.
+Dark** use the built-in palettes. Popular VS Code themes are preinstalled in
+the executable and appear in the picker automatically:
 
-To install a VS Code theme, copy its color-theme `.json` file (for example
-One Dark Pro, Dracula, Nord, GitHub Light, or Solarized Light) into either:
+- **One Dark Pro**, **Dracula**, **Nord**
+- **GitHub Light**, **GitHub Dark**
+- **Catppuccin** Latte, Frappé, Macchiato, Mocha
+- **Tokyo Night** Dark, Storm, Light
+- **Gruvbox** Dark/Light Hard, Medium, Soft
+
+The bundled themes are MIT-licensed; their upstream sources, versions, and
+license texts are in
+`crates\ultimate_search\assets\themes\THIRD_PARTY_NOTICES.md`. The packaging
+script copies that file to `dist\THIRD-PARTY-NOTICES.md`.
+
+To install an additional VS Code theme, copy its color-theme `.json` file
+into either:
 
 1. `themes\` next to `UltimateSearch.exe`, or
 2. `%LOCALAPPDATA%\UltimateSearch\themes\`.
 
-The copy next to the exe wins when the same file name exists in both folders.
-A missing folder is normal and ignored. The expected file shape is the
-standard VS Code color-theme JSON:
+A local file with the same name as a bundled theme overrides the bundled
+copy. The copy next to the exe wins when the same file name exists in both
+folders. A missing folder is normal and ignored. The expected file shape is
+the standard VS Code color-theme JSON:
 
 ```json
 {
@@ -240,7 +253,9 @@ so syntax token colors do not affect the result pane yet. `name` is used for
 the picker label and `type` selects dark/light. If `type` is missing, the
 luminance of `editor.background` decides the polarity; if that is missing too,
 the theme is treated as dark. Colors accept `#RGB`, `#RGBA`, `#RRGGBB`, and
-`#RRGGBBAA` (case-insensitive); invalid values are ignored.
+`#RRGGBBAA` (case-insensitive); invalid values are ignored. VS Code theme
+files are JSONC in practice, so line/block comments and trailing commas are
+accepted in addition to plain JSON.
 
 The main workbench keys mapped into the app palette are:
 
@@ -268,7 +283,7 @@ color). Translucent colors are composited over their background. If a theme
 value would make text unreadable or have too little contrast, that field falls
 back to the built-in palette instead of producing an unusable result.
 
-Invalid JSON files are skipped during discovery. A missing or corrupt
+Invalid JSON/JSONC files are skipped during discovery. A missing or corrupt
 `UltimateSearch.appearance.ini` falls back to **System (follow Windows)**.
 If the selected theme file is removed or becomes invalid, the app also falls
 back to System without showing a blocking error. Explicit Light/Dark or file
@@ -406,16 +421,18 @@ python .\scripts\test_wdx.py
 
 Current verification:
 
-- **77 Rust tests pass**: 27 core tests (context grouping, regex/literal/fuzzy,
+- **79 Rust tests pass**: 27 core tests (context grouping, regex/literal/fuzzy,
   filters, UTF-16, binary handling, cache, first-match-only) plus 6 plugin
-  tests and 44 app tests (including inline-completion candidate generation,
+  tests and 46 app tests (including inline-completion candidate generation,
   glob segment preservation, ranking/caps, history escaping and round-trip,
   temp-dir path resolution, directory completion, live extension/noise
   context, Tab/Shift+Tab/Esc/Enter and caret interaction in the text-field
   widget, launching a `.cmd` editor through the placeholder template, hex
-  color parsing, VS Code key mapping and partial-theme derivation, theme
-  discovery precedence and persistence, built-in selection/fallback behavior,
-  and the Preferences dialog fitting the 780x480 minimum window).
+  color parsing, JSONC comments/trailing commas, VS Code key mapping and
+  partial-theme derivation, theme discovery precedence and persistence,
+  bundled-theme parsing/usability and local override, built-in
+  selection/fallback behavior, and the Preferences dialog fitting the 780x480
+  minimum window).
 - `scripts\test_wdx.py` passes. It loads a copy of `dist\rg_tc.wdx64` with its
   sidecar INI from a temp directory and checks field enumeration, SDK return
   values, `FirstMatch`/`Matches`, UTF-16 and Unicode paths, binary files,
