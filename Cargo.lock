@@ -2756,6 +2756,7 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "tempfile",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

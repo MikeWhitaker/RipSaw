@@ -10,6 +10,11 @@ repository.workspace = true
 name = "UltimateSearch"
 path = "src/main.rs"
 
+[features]
+# Dev-only instrumentation hooks (env-driven JSONL event log, auto-cancel,
+# auto-exit). Off by default; production builds contain none of this code.
+perf-instrument = []
+
 [dependencies]
 rg_search_core = { path = "../rg_search_core" }
 eframe.workspace = true

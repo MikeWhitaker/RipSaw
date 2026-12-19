@@ -2,11 +2,30 @@
 
 mod app;
 mod open;
+#[cfg(feature = "perf-instrument")]
+mod perf;
 mod settings;
 mod theme;
+mod widgets;
 
 fn main() -> Result<(), eframe::Error> {
+    #[cfg(feature = "perf-instrument")]
+    perf::init();
+
+    #[cfg(feature = "perf-instrument")]
+    let startup_started = std::time::Instant::now();
     let startup = settings::Startup::from_env();
+    #[cfg(feature = "perf-instrument")]
+    perf::log(
+        "startup_config_done",
+        &format!(
+            "\"duration_ms\":{:.3},\"auto_start\":{},\"root\":{},\"pattern\":{}",
+            startup_started.elapsed().as_secs_f64() * 1000.0,
+            startup.auto_start,
+            perf::jstr(&startup.root),
+            perf::jstr(&startup.pattern)
+        ),
+    );
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_title("UltimateSearch")
@@ -14,9 +33,14 @@ fn main() -> Result<(), eframe::Error> {
             .with_min_inner_size([780.0, 480.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    #[cfg(feature = "perf-instrument")]
+    perf::log("before_run_native", "");
+    let result = eframe::run_native(
         "UltimateSearch",
         options,
         Box::new(move |cc| Ok(Box::new(app::UltimateSearchApp::new(cc, startup)))),
-    )
+    );
+    #[cfg(feature = "perf-instrument")]
+    perf::log("run_native_returned", "");
+    result
 }

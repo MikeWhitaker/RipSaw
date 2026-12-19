@@ -155,8 +155,8 @@ on another key if you still want the native dialog.
 - **Whole word:** applies to literal and regex modes; disabled for fuzzy
   content.
 - **Context:** 0–50 lines before and after hits; default 2. Blocks separated by
-  gaps are shown with a `..` marker. Matching lines get a colon after the line
-  number.
+  gaps are shown with a compact `…` in the gutter. Matching lines get a colon
+  after the line number.
 - **File name:** optional. A plain fragment is a case-insensitive substring
   filter; globs such as `*.rs` work too. `Fuzzy file names` treats this field
   as a subsequence query against the file name (or relative path when the
@@ -169,10 +169,10 @@ on another key if you still want the native dialog.
   toggleable.
 - **Searching:** press Enter in the Find or In field, or click **Search**.
   Results stream in as files finish. **Cancel** (or Esc) stops the search.
-- **Opening a hit:** double-click a result line, select it and click **Open**,
-  or click a file header to open its first match. The line number and the first
-  match character column are passed to the editor.
-- **Status line:** files searched, matched files, hits, unreadable files, and
+- **Opening a hit:** select a result line or file header and click **Open**, or
+  double-click it. A file header opens its first match. The line number and the
+  first match character column are passed to the editor.
+- **Summary bar:** files searched, matched files, hits, unreadable files, and
   elapsed time.
 
 ### Editor command
@@ -200,7 +200,7 @@ directly (with a `cmd.exe /C` fallback for `.cmd`/`.bat` launchers), not
 through shell expansion of the placeholders.
 
 The settings warning is shown in the window and the detected editor is shown
-in the bottom control row (`Open with: ...`).
+in the empty state and in the **Filters** panel (`Open with: ...`).
 
 ## WDX plugin reference
 
