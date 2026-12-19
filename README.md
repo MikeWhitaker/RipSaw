@@ -1,0 +1,285 @@
+# UltimateSearch
+
+UltimateSearch is a Windows text-search window with a Sublime-style,
+grouped result pane, plus a 64-bit Total Commander content plugin named
+`rg_tc`. Both are backed by one Rust search core built on `grep-regex`,
+`grep-searcher`, and `ignore`. No `rg.exe` subprocess is involved.
+
+![UltimateSearch dark-theme result view](docs/ultimate-search.png)
+
+The window follows the active Windows light/dark theme.
+
+The examples below use `C:\Data\Repos\UltimateSearch` as the checkout path;
+substitute your own clone path if it differs.
+
+## Repository layout
+
+| Path | Purpose |
+|---|---|
+| `crates/rg_search_core` | Shared search engine: ripgrep-based matching, context blocks, include/exclude filters, fuzzy matching, UTF-8/UTF-16 BOM handling, thread-safe per-file cache |
+| `crates/rg_tc` | `rg_tc.wdx64` Total Commander content plugin |
+| `crates/ultimate_search` | `UltimateSearch.exe` egui/eframe desktop UI |
+| `scripts/build-dist.ps1` | Release build and `dist` packaging |
+| `scripts/test_wdx.py` | Out-of-process WDX ABI checks using Python `ctypes` |
+| `samples/` | Sample `rg_tc.ini`, `UltimateSearch.ini`, and a Total Commander user-command snippet |
+| `dist/` | Generated deliverables (ignored by Git) |
+
+## Build
+
+Requirements: Windows x64, Rust stable MSVC toolchain, and the MSVC build
+tools. The release build is produced for `x86_64-pc-windows-msvc`.
+
+```powershell
+cargo build --release
+```
+
+Or use the packaging script, which also copies artifacts and prints the
+Total Commander install path:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\build-dist.ps1
+```
+
+Release profile: `opt-level = 3`, `lto = true`, `strip = true`,
+`codegen-units = 1`.
+
+Generated deliverables:
+
+| Artifact | Purpose |
+|---|---|
+| `dist\rg_tc.wdx64` | 64-bit Total Commander content plugin |
+| `dist\rg_tc.ini` | Pattern sidecar read by the plugin (must stay next to the DLL) |
+| `dist\UltimateSearch.exe` | Standalone search window |
+| `dist\UltimateSearch.ini` | Optional editor command configuration |
+
+The build script does not overwrite an existing `dist\*.ini` during later
+builds, so local edits are preserved. Close `UltimateSearch.exe` before
+rerunning the packaging script, and unload the content plugin (or close
+Total Commander) if it has `rg_tc.wdx64` loaded; Windows locks running
+executables and loaded DLLs.
+
+`target/` and `dist/` are ignored by Git. Built binaries for tagged versions
+are attached to the repository's Releases page.
+
+## Total Commander WDX installation checklist
+
+1. Use **64-bit** Total Commander (32-bit TC cannot load `.wdx64`).
+2. Open **Configuration -> Options -> Plugins -> Content plugins (.WDX)**.
+3. Click **Add** and select:
+
+   `C:\Data\Repos\UltimateSearch\dist\rg_tc.wdx64`
+
+4. The plugin exposes two fields:
+   - `FirstMatch` — the first matching line, trimmed.
+   - `Matches` — boolean whether the file contains a match.
+5. Edit `dist\rg_tc.ini` next to the DLL:
+
+   ```ini
+   [Search]
+   Pattern=TODO|FIXME
+   ```
+
+   The pattern is a Rust regular expression and is matched case-sensitively.
+   The plugin reloads it when the INI modification time or size changes.
+6. Use the fields in a custom column view or the **Find Files** Plugins tab.
+
+The Total Commander content-plugin SDK help (`contentplugin.chm`, © Christian
+Ghisler) was the reference used for the ABI. The SDK help file itself is not
+redistributed in this repository; keep the SDK file from the Total Commander
+plugin SDK locally if you want to consult it.
+
+## Launching UltimateSearch from Total Commander
+
+The app accepts an optional folder and an optional search text:
+
+```text
+UltimateSearch.exe "<folder>" ["<search text>"]
+```
+
+If a search text is supplied, the search starts automatically.
+
+### Toolbar button
+
+1. Right-click the Total Commander toolbar and choose **Change button bar...**
+2. Click **Add...**
+3. **Command:**
+
+   `C:\Data\Repos\UltimateSearch\dist\UltimateSearch.exe`
+
+4. **Parameters:**
+
+   `"%P:~0,-1"`
+
+   `%P` includes a trailing backslash. The documented substring syntax
+   `%P:~0,-1` removes it before quoting. An optional auto-start pattern can be
+   added, for example:
+
+   `"%P:~0,-1" "TODO"`
+
+5. Leave **Start path** empty and give the button a tooltip such as
+   `UltimateSearch`.
+6. Click **OK**.
+
+The older `"%P."` alternative also works because the app canonicalizes the
+folder path (the dot resolves back to the current folder).
+
+### Remap Alt+F7 to UltimateSearch
+
+The app is not a `cm_` command, so create a user command first. Add this
+section to `%APPDATA%\GHISLER\usercmd.ini` while Total Commander is closed
+(the same section is in `samples\usercmd-ultimate-search.ini`):
+
+```ini
+[em_UltimateSearch]
+button=C:\Data\Repos\UltimateSearch\dist\UltimateSearch.exe
+cmd=C:\Data\Repos\UltimateSearch\dist\UltimateSearch.exe
+param="%P:~0,-1"
+```
+
+Then open **Configuration -> Options -> Misc -> Redefine hotkeys**, choose
+**Alt+F7**, select `em_UltimateSearch`, and click the checkmark. Alternatively
+use the dialog itself: choose the magnifying glass, open the `usercmd.ini`
+page, click **New...**, and fill in the same command, program, and parameters.
+
+This reassigns TC's built-in Find Files shortcut. Keep the original shortcut
+on another key if you still want the native dialog.
+
+## Using UltimateSearch
+
+- **Search modes:** literal text (default), regex, or fuzzy content matching.
+  Regex and fuzzy content are mutually exclusive. Fuzzy content matches query
+  characters in order, not necessarily adjacent.
+- **Case:** `Case sensitive` and `Smart case` are mutually exclusive toggles.
+  If both are off, matching is case-insensitive. Smart case becomes
+  case-sensitive when the pattern contains an uppercase literal.
+- **Whole word:** applies to literal and regex modes; disabled for fuzzy
+  content.
+- **Context:** 0–50 lines before and after hits; default 2. Blocks separated by
+  gaps are shown with a `..` marker. Matching lines get a colon after the line
+  number.
+- **File name:** optional. A plain fragment is a case-insensitive substring
+  filter; globs such as `*.rs` work too. `Fuzzy file names` treats this field
+  as a subsequence query against the file name (or relative path when the
+  query contains a slash).
+- **Include / Exclude:** semicolon-, comma-, or newline-separated globs.
+  Include/exclude filtering is applied on top of the hidden/gitignore rules;
+  an include glob does not un-ignore a hidden or gitignored file.
+- **Hidden / gitignore:** hidden files/dotfiles are skipped by default;
+  `.gitignore` and `.ignore` rules are respected by default. Both are
+  toggleable.
+- **Searching:** press Enter in the Find or In field, or click **Search**.
+  Results stream in as files finish. **Cancel** (or Esc) stops the search.
+- **Opening a hit:** double-click a result line, select it and click **Open**,
+  or click a file header to open its first match. The line number and the first
+  match character column are passed to the editor.
+- **Status line:** files searched, matched files, hits, unreadable files, and
+  elapsed time.
+
+### Editor command
+
+`UltimateSearch.ini` next to the exe configures the command used by **Open**
+and double-click. Placeholders are `{path}`, `{line}`, and `{col}`:
+
+```ini
+[Editor]
+Command=code -g "{path}:{line}:{col}"
+; Command=notepad++ -n{line} "{path}"
+; Command=subl "{path}:{line}:{col}"
+```
+
+Leave `Command=` empty to auto-detect, in this order:
+
+1. Sublime Text
+2. VS Code
+3. Notepad++
+
+If no editor is found, the app falls back to the Windows default application;
+that opens the file but cannot jump to the line. The command template is read
+at app startup, so restart after editing the INI. The program is spawned
+directly (with a `cmd.exe /C` fallback for `.cmd`/`.bat` launchers), not
+through shell expansion of the placeholders.
+
+The settings warning is shown in the window and the detected editor is shown
+in the bottom control row (`Open with: ...`).
+
+## WDX plugin reference
+
+| Field index | Name | Type | Return value |
+|---|---|---|---|
+| 0 | `FirstMatch` | `ft_stringw` (11) | First matching line, trimmed, UTF-16, truncated to the buffer capacity |
+| 1 | `Matches` | `ft_boolean` (6) | 1 if the file has a match, otherwise 0 |
+
+- **Pattern:** `[Search] Pattern=...` in `rg_tc.ini` next to the DLL.
+  Regex is case-sensitive and single-line. Empty, missing, or invalid patterns
+  report `ft_fieldempty` from both fields.
+- **No match:** `FirstMatch` reports `ft_fieldempty`; `Matches` reports
+  `ft_boolean` 0.
+- **Buffers:** `ContentGetValueW` receives `maxlen` in **bytes**. String output
+  is truncated on UTF-16 boundaries, always NUL-terminated, and never leaves a
+  dangling high surrogate. Boolean output requires 4 bytes available; smaller
+  buffers are refused instead of overrunning.
+- **Errors:** invalid field index returns `ft_nosuchfield`; unreadable files
+  return `ft_fileerror`; directories and empty/missing patterns return
+  `ft_fieldempty`.
+
+The SDK used here defines `ft_fieldempty = -3` and `ft_nosuchfield = -1`.
+Those are the values implemented; the original request's "-1 for fieldempty"
+would collide with `ft_nosuchfield` in the real header.
+
+### Caching
+
+The plugin is a per-file API: Total Commander does not pass the original
+search root to `ContentGetValueW`. The plugin therefore uses a thread-safe,
+bounded per-file cache keyed by:
+
+- file path, size, and modification time,
+- content options (pattern included),
+- context and stop-after-first settings,
+- a revision derived from the `rg_tc.ini` modification time and size.
+
+The desktop app reuses the same per-file cache across directory searches.
+Repeated searches therefore avoid rescanning unchanged file contents while
+still noticing edited or replaced files. The plugin keeps the pattern cache
+separate and reloads/compiles the regex when the sidecar changes.
+
+## Search behavior and limits
+
+- The engine is line-oriented. Patterns cannot span lines; a literal newline
+  in the pattern is rejected.
+- UTF-8 and UTF-16 files with a BOM are handled automatically. Binary files
+  (NUL detected) are skipped. Files without a BOM are treated as UTF-8/ASCII
+  with lossy display for invalid bytes; there is no ANSI codepage selector.
+- No replace-in-files, archive search, or live-as-you-type search in this
+  version.
+- Long result lines are clipped visually to the window width; widen the window
+  to see more.
+- The WDX companion intentionally exposes only `FirstMatch` and `Matches`.
+  The context pane belongs to the app.
+
+## Tests
+
+```powershell
+cargo test --workspace
+python .\scripts\test_wdx.py
+```
+
+Current verification:
+
+- **31 Rust tests pass**: 19 core tests (context grouping, regex/literal/fuzzy,
+  filters, UTF-16, binary handling, cache, first-match-only) plus 6 plugin
+  tests and 6 app tests (including launching a `.cmd` editor through the
+  placeholder template).
+- `scripts\test_wdx.py` passes. It loads a copy of `dist\rg_tc.wdx64` with its
+  sidecar INI from a temp directory and checks field enumeration, SDK return
+  values, `FirstMatch`/`Matches`, UTF-16 and Unicode paths, binary files,
+  null/error cases, string truncation with guard words, boolean buffer bounds,
+  and pattern reload/invalid/empty patterns.
+- `dumpbin /exports dist\rg_tc.wdx64` reports exactly two exports:
+  `ContentGetSupportedField` and `ContentGetValueW`, for an x64 image.
+
+The plugin was exercised through its real DLL ABI outside Total Commander;
+registration in TC is the manual checklist above.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

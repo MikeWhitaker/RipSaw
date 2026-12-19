@@ -1,0 +1,20 @@
+[package]
+name = "ultimate_search"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "UltimateSearch"
+path = "src/main.rs"
+
+[dependencies]
+rg_search_core = { path = "../rg_search_core" }
+eframe.workspace = true
+rfd.workspace = true
+winreg.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

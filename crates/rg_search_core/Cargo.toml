@@ -1,0 +1,19 @@
+[package]
+name = "rg_search_core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+grep-regex.workspace = true
+grep-searcher.workspace = true
+grep-matcher.workspace = true
+ignore.workspace = true
+globset.workspace = true
+fuzzy-matcher.workspace = true
+encoding_rs.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
