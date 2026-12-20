@@ -22,6 +22,7 @@ substitute your own clone path if it differs.
 | `crates/rg_tc` | `rg_tc.wdx64` Total Commander content plugin |
 | `crates/ultimate_search` | `UltimateSearch.exe` egui/eframe desktop UI |
 | `scripts/build-dist.ps1` | Release build and `dist` packaging |
+| `scripts/publish-release.ps1` | Version bump, build, git push, tag, and GitHub release publishing |
 | `scripts/test_wdx.py` | Out-of-process WDX ABI checks using Python `ctypes` |
 | `samples/` | Sample `rg_tc.ini`, `UltimateSearch.ini`, and a Total Commander user-command snippet |
 | `dist/` | Generated deliverables (ignored by Git) |
@@ -63,6 +64,40 @@ executables and loaded DLLs.
 
 `target/` and `dist/` are ignored by Git. Built binaries for tagged versions
 are attached to the repository's Releases page.
+
+### Publishing a release
+
+`scripts\publish-release.ps1` builds the app and publishes it to GitHub:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\publish-release.ps1 -Bump patch
+```
+
+The script:
+
+- reads the workspace version from `Cargo.toml` and uses the tag
+  `v<version>`;
+- requires the `main` branch with no staged changes and no uncommitted changes
+  other than the unrelated `docs/ultimate-search.png` (tracked) and `icon.png`
+  (untracked) files;
+- with `-Bump patch|minor|major`, updates the version, builds the
+  distribution, commits `Cargo.toml` and `Cargo.lock` as
+  `Bump version to <version>`;
+- runs `cargo test --workspace` unless `-SkipTests` is passed, then runs
+  `scripts\build-dist.ps1` and verifies the executable version;
+- pushes `main`, creates and pushes the annotated version tag, and creates or
+  updates the GitHub release with `UltimateSearch.exe`, `rg_tc.wdx64`, the
+  INI files, `THIRD-PARTY-NOTICES.md`, `README.md`, and `LICENSE`;
+- reads a token from `GITHUB_TOKEN`, `GH_TOKEN`, or Git Credential Manager
+  (`git credential fill`). `gh` is not required;
+- supports `-DryRun` (prints the plan and release notes without modifying or
+  publishing anything), `-Notes`, and `-NotesFile` for custom release notes.
+
+The tag must match the committed `Cargo.toml` version. If the tag already
+exists at the current commit, the script updates that release and replaces its
+assets, which makes retries safe. If the tag points at another commit, bump
+the version first. If publishing fails after the version bump commit has been
+created, rerun without `-Bump` to continue with the already-committed version.
 
 ## Total Commander WDX installation checklist
 
