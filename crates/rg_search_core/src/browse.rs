@@ -13,6 +13,7 @@ use std::time::SystemTime;
 use ignore::overrides::Override;
 use ignore::WalkBuilder;
 
+use crate::binary::is_binary_file;
 use crate::error::SearchError;
 use crate::options::CaseMode;
 use crate::search::{build_glob_overrides, configure_walk_builder, FileNameFilter};
@@ -27,6 +28,8 @@ pub struct BrowseOptions {
     pub exclude_globs: String,
     pub search_hidden: bool,
     pub respect_gitignore: bool,
+    /// Hide files classified as binary by the shared desktop filter.
+    pub exclude_binary: bool,
     /// Case mode used by fuzzy file-name matching, matching search behavior.
     pub case_mode: CaseMode,
 }
@@ -57,6 +60,7 @@ pub struct BrowsePlan {
     file_name_filter: FileNameFilter,
     search_hidden: bool,
     respect_gitignore: bool,
+    exclude_binary: bool,
 }
 
 impl BrowsePlan {
@@ -90,6 +94,7 @@ impl BrowsePlan {
             file_name_filter,
             search_hidden: options.search_hidden,
             respect_gitignore: options.respect_gitignore,
+            exclude_binary: options.exclude_binary,
         })
     }
 
@@ -142,6 +147,9 @@ impl BrowsePlan {
                 if !self.file_name_filter.matches(relative, &file_name) {
                     continue;
                 }
+                if self.exclude_binary && is_binary_file(path) {
+                    continue;
+                }
             }
 
             let metadata = match entry.metadata() {
@@ -178,6 +186,7 @@ mod tests {
             exclude_globs: String::new(),
             search_hidden: false,
             respect_gitignore: true,
+            exclude_binary: false,
             case_mode: CaseMode::Smart,
         }
     }
@@ -237,6 +246,20 @@ mod tests {
         opts.exclude_globs = "target".to_string();
         let listing = BrowsePlan::new(opts).unwrap().list(&AtomicBool::new(false));
         assert_eq!(names(&listing), vec!["keep.rs", "target"]);
+    }
+
+    #[test]
+    fn binary_filter_hides_binary_files_but_keeps_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("book.pdf"), "%PDF-1.7 with no NUL");
+        write(&dir.path().join("notes.txt"), "plain text");
+        write(&dir.path().join("blob"), "has\0NUL");
+        write(&dir.path().join("sub").join("nested.txt"), "nested");
+
+        let mut opts = options(dir.path());
+        opts.exclude_binary = true;
+        let listing = BrowsePlan::new(opts).unwrap().list(&AtomicBool::new(false));
+        assert_eq!(names(&listing), vec!["notes.txt", "sub"]);
     }
 
     #[test]

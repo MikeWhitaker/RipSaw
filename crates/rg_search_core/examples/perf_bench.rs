@@ -396,6 +396,7 @@ fn run_search(args: &Args) -> Result<(), String> {
             exclude_globs: exclude.clone(),
             search_hidden: args.bool("hidden", false),
             respect_gitignore: args.bool("gitignore", true),
+            exclude_binary: args.bool("exclude-binary", false),
             context_before: context,
             context_after: context,
         };
@@ -854,6 +855,7 @@ fn run_multi(args: &Args) -> Result<(), String> {
             exclude_globs: String::new(),
             search_hidden: args.bool("hidden", false),
             respect_gitignore: args.bool("gitignore", true),
+            exclude_binary: args.bool("exclude-binary", false),
             context_before: context,
             context_after: context,
         };

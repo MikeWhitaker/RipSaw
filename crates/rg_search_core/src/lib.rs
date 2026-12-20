@@ -1,5 +1,6 @@
 //! Shared ripgrep-based search core for UltimateSearch and the rg_tc WDX plugin.
 
+pub mod binary;
 pub mod browse;
 pub mod cache;
 pub mod error;
@@ -8,6 +9,7 @@ pub mod matcher;
 pub mod options;
 pub mod search;
 
+pub use binary::is_binary_file;
 pub use browse::{BrowseEntry, BrowseListing, BrowseOptions, BrowsePlan};
 pub use cache::{FileCache, FileCacheKey};
 pub use error::SearchError;

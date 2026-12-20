@@ -206,6 +206,11 @@ on another key if you still want the native dialog.
 - **Hidden / gitignore:** hidden files/dotfiles are skipped by default;
   `.gitignore` and `.ignore` rules are respected by default. Both are
   toggleable.
+- **Exclude binary files:** enabled by default. A file is treated as binary
+  when it has a known binary/container extension (for example `.pdf`, images,
+  archives, Office documents, or executables) or a NUL byte in its first
+  8 KiB. Binary files are skipped before content matching; uncheck the chip
+  to search them. UTF-16 files with a BOM are still treated as text.
 - **Searching:** press Enter in the Find field, press Enter in File name or In
   when a query is present, or click **Search**. Results stream in as files
   finish. **Cancel** (or Esc) stops the search.
@@ -278,12 +283,12 @@ search would scan.
   history. Edits to In commit on Enter or focus loss. An invalid path shows an
   error and leaves the current table in place. Choosing a folder with **Browse**
   commits the new scope.
-- **Filters:** hidden/gitignore rules, File name, Include, and Exclude all
-  apply. File name is the first field at the top, so name/extension filtering
-  works without opening the Filters panel. File name and glob filters affect
-  files only; folders remain visible for navigation. Text filters update live
-  after a short pause; hidden, gitignore, fuzzy-file-name, and case changes
-  apply immediately.
+- **Filters:** hidden/gitignore rules, Exclude binary files, File name,
+  Include, and Exclude all apply. File name is the first field at the top, so
+  name/extension filtering works without opening the Filters panel. File name,
+  glob, and binary filters affect files only; folders remain visible for
+  navigation. Text filters update live after a short pause; hidden, gitignore,
+  binary, fuzzy-file-name, and case changes apply immediately.
 - **Freshness:** the list reloads when the window regains focus, on F5, or with
   **Refresh**. A search refreshes it the next time Browse is shown. Selection is
   preserved where the item still exists.
@@ -515,9 +520,14 @@ separate and reloads/compiles the regex when the sidecar changes.
 
 - The engine is line-oriented. Patterns cannot span lines; a literal newline
   in the pattern is rejected.
-- UTF-8 and UTF-16 files with a BOM are handled automatically. Binary files
-  (NUL detected) are skipped. Files without a BOM are treated as UTF-8/ASCII
-  with lossy display for invalid bytes; there is no ANSI codepage selector.
+- UTF-8 and UTF-16 files with a BOM are handled automatically. The desktop
+  **Exclude binary files** filter is enabled by default and skips binary files
+  before searching (see the filter description above). With the filter off,
+  binary files follow ripgrep's behavior: a NUL in the first 64 KiB, or in a
+  matching or context line, stops the search; matches already found in that
+  file are still reported, and the rest of the file is skipped. Files without
+  a BOM are treated as UTF-8/ASCII with lossy display for invalid bytes; there
+  is no ANSI codepage selector.
 - No replace-in-files, archive search, or live-as-you-type search in this
   version.
 - Long result lines are clipped visually to the window width; widen the window
@@ -534,11 +544,12 @@ python .\scripts\test_wdx.py
 
 Current verification:
 
-- **105 Rust tests pass**: 32 core tests (context grouping, regex/literal/fuzzy,
-  filters, UTF-16, binary handling, cache, first-match-only, plus immediate
-  one-level Browse listings, folder-preserving globs, file-name/hidden/
-  gitignore filtering, and invalid-filter/root validation), 6 plugin tests,
-  and 67 app tests (including inline-completion candidate generation, glob
+- **120 Rust tests pass**: 41 core tests (context grouping, regex/literal/fuzzy,
+  filters, UTF-16, binary classification/filtering, cache, first-match-only,
+  plus immediate one-level Browse listings, folder-preserving globs,
+  file-name/hidden/gitignore/binary filtering, and invalid-filter/root
+  validation), 6 plugin tests, and 73 app tests (including inline-completion
+  candidate generation, glob
   segment preservation, ranking/caps, history escaping and round-trip,
   temp-dir path resolution, directory completion, live extension/noise
   context, Tab/Shift+Tab/Esc/Enter and caret interaction in the text-field

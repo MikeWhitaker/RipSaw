@@ -70,6 +70,9 @@ pub struct SearchOptions {
     pub exclude_globs: String,
     pub search_hidden: bool,
     pub respect_gitignore: bool,
+    /// Skip files classified as binary by the desktop filter (known binary
+    /// extension or NUL in the header). Text files are unaffected.
+    pub exclude_binary: bool,
     pub context_before: usize,
     pub context_after: usize,
 }

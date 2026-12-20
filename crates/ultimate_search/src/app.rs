@@ -290,6 +290,7 @@ struct BrowseFilterKey {
     exclude_globs: String,
     search_hidden: bool,
     respect_gitignore: bool,
+    exclude_binary: bool,
     case_mode: CaseMode,
 }
 
@@ -303,6 +304,7 @@ impl BrowseFilterKey {
             exclude_globs: self.exclude_globs.clone(),
             search_hidden: self.search_hidden,
             respect_gitignore: self.respect_gitignore,
+            exclude_binary: self.exclude_binary,
             case_mode: self.case_mode,
         }
     }
@@ -311,6 +313,7 @@ impl BrowseFilterKey {
         self.fuzzy_file_names == other.fuzzy_file_names
             && self.search_hidden == other.search_hidden
             && self.respect_gitignore == other.respect_gitignore
+            && self.exclude_binary == other.exclude_binary
             && self.case_mode == other.case_mode
     }
 }
@@ -622,6 +625,7 @@ pub struct UltimateSearchApp {
     exclude_globs: String,
     search_hidden: bool,
     respect_gitignore: bool,
+    exclude_binary: bool,
     context_lines: usize,
 
     browse_mode: bool,
@@ -761,6 +765,7 @@ impl UltimateSearchApp {
             exclude_globs: String::new(),
             search_hidden: false,
             respect_gitignore: true,
+            exclude_binary: true,
             context_lines: 2,
             browse_mode: true,
             browse_root: None,
@@ -1386,6 +1391,7 @@ impl UltimateSearchApp {
             exclude_globs: self.exclude_globs.clone(),
             search_hidden: self.search_hidden,
             respect_gitignore: self.respect_gitignore,
+            exclude_binary: self.exclude_binary,
             context_before: self.context_lines,
             context_after: self.context_lines,
         };
@@ -1643,6 +1649,7 @@ impl UltimateSearchApp {
             exclude_globs: self.exclude_globs.clone(),
             search_hidden: self.search_hidden,
             respect_gitignore: self.respect_gitignore,
+            exclude_binary: self.exclude_binary,
             case_mode: self.current_case_mode(),
         }
     }
@@ -1908,13 +1915,15 @@ impl UltimateSearchApp {
             || !self.include_globs.is_empty()
             || !self.exclude_globs.is_empty()
             || self.search_hidden
-            || !self.respect_gitignore;
+            || !self.respect_gitignore
+            || !self.exclude_binary;
         self.file_name.clear();
         self.fuzzy_file_names = false;
         self.include_globs.clear();
         self.exclude_globs.clear();
         self.search_hidden = false;
         self.respect_gitignore = true;
+        self.exclude_binary = true;
         if changed && self.browse_mode && self.browse_root.is_some() {
             self.request_browse_refresh(self.browse_filter_key());
         }
@@ -2535,6 +2544,7 @@ impl UltimateSearchApp {
             &self.exclude_globs,
             self.search_hidden,
             self.respect_gitignore,
+            self.exclude_binary,
         )
     }
 
@@ -3209,11 +3219,32 @@ impl UltimateSearchApp {
         }
         x += gitignore_width + SPACE_2;
 
+        let binary_width = widgets::chip_width(ui, "Exclude binary files");
+        let binary_rect =
+            Rect::from_min_size(Pos2::new(x, chip_top), Vec2::new(binary_width, CHIP_HEIGHT));
+        let binary_response = widgets::toggle_chip(
+            ui,
+            binary_rect,
+            "Exclude binary files",
+            self.exclude_binary,
+            true,
+            palette,
+            Some(
+                "Skip files with a known binary extension (PDF, images, archives, \
+                 Office documents, executables) or a NUL byte near the start",
+            ),
+        );
+        if widgets::activated(ui, &binary_response) {
+            self.exclude_binary = !self.exclude_binary;
+        }
+        x += binary_width + SPACE_2;
+
         if include_response.has_focus()
             || exclude_response.has_focus()
             || fuzzy_response.has_focus()
             || hidden_response.has_focus()
             || gitignore_response.has_focus()
+            || binary_response.has_focus()
         {
             self.focus_region = FocusRegion::Filters;
         }
@@ -3607,6 +3638,7 @@ impl UltimateSearchApp {
             &self.exclude_globs,
             self.search_hidden,
             self.respect_gitignore,
+            self.exclude_binary,
         ) > 0;
         let (title, detail, show_clear, spinner) = if reading {
             ("Reading folder…".to_string(), String::new(), false, true)
@@ -4636,6 +4668,7 @@ fn count_active_filters(
     exclude_globs: &str,
     search_hidden: bool,
     respect_gitignore: bool,
+    exclude_binary: bool,
 ) -> usize {
     let mut count = 0;
     if !file_name.trim().is_empty() {
@@ -4654,6 +4687,9 @@ fn count_active_filters(
         count += 1;
     }
     if !respect_gitignore {
+        count += 1;
+    }
+    if !exclude_binary {
         count += 1;
     }
     count
@@ -5516,13 +5552,26 @@ mod tests {
 
     #[test]
     fn active_filter_count_ignores_whitespace_and_defaults() {
-        assert_eq!(count_active_filters("", false, "", "", false, true), 0);
-        assert_eq!(count_active_filters("   ", false, "  ", "", false, true), 0);
         assert_eq!(
-            count_active_filters("*.rs", true, "*.toml", "target", true, false),
-            6
+            count_active_filters("", false, "", "", false, true, true),
+            0
         );
-        assert_eq!(count_active_filters("", true, "", "target", false, true), 2);
+        assert_eq!(
+            count_active_filters("   ", false, "  ", "", false, true, true),
+            0
+        );
+        assert_eq!(
+            count_active_filters("*.rs", true, "*.toml", "target", true, false, false),
+            7
+        );
+        assert_eq!(
+            count_active_filters("", true, "", "target", false, true, true),
+            2
+        );
+        assert_eq!(
+            count_active_filters("", false, "", "", false, true, false),
+            1
+        );
     }
 
     #[test]

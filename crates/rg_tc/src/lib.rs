@@ -300,7 +300,9 @@ unsafe fn content_get_value_w_impl(
         }
     };
 
-    let matched = result.matched_lines > 0 && !result.binary;
+    // Matches found before binary data was detected are valid and are kept,
+    // matching ripgrep. A file with no such matches still reports no match.
+    let matched = result.matched_lines > 0;
     match field_index {
         FIELD_FIRST_MATCH => {
             if !matched {

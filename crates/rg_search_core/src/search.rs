@@ -11,10 +11,13 @@ use std::time::{Duration, Instant};
 use fuzzy_matcher::skim::SkimMatcherV2;
 use fuzzy_matcher::FuzzyMatcher;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
-use grep_searcher::{BinaryDetection, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch};
+use grep_searcher::{
+    BinaryDetection, MmapChoice, Searcher, SearcherBuilder, Sink, SinkContext, SinkMatch,
+};
 use ignore::overrides::{Override, OverrideBuilder};
 use ignore::WalkBuilder;
 
+use crate::binary::is_binary_file;
 use crate::cache::{FileCache, FileCacheKey};
 use crate::error::SearchError;
 use crate::matcher::{fuzzy_matcher_for_case, ContentMatcher};
@@ -144,6 +147,11 @@ impl FileSearcher {
             .before_context(context_before)
             .after_context(context_after)
             .binary_detection(BinaryDetection::quit(b'\0'))
+            // Match ripgrep's default: when memory maps can be used, binary
+            // detection only inspects the start of the file and matching or
+            // context lines. Without this, a NUL anywhere stops the streaming
+            // reader before later matches in the same binary file are seen.
+            .memory_map(unsafe { MmapChoice::auto() })
             .bom_sniffing(true)
             .multi_line(false);
         FileSearcher {
@@ -261,13 +269,11 @@ fn display_text(bytes: &[u8]) -> String {
 }
 
 fn build_result(mut lines: Vec<RawLine>, binary: bool) -> FileSearchResult {
-    if binary {
-        return FileSearchResult {
-            binary: true,
-            ..FileSearchResult::default()
-        };
-    }
-
+    // Binary data may be detected after some matches have already been
+    // reported (for example, a NUL byte in a later matching line, or anywhere
+    // in the first 64 KiB). Keep those matches, as ripgrep does; only the
+    // remainder of the file is skipped. The `binary` flag still records that
+    // the file was treated as binary.
     lines.sort_by_key(|line| line.number);
     let mut deduped: Vec<RawLine> = Vec::with_capacity(lines.len());
     for line in lines {
@@ -286,7 +292,10 @@ fn build_result(mut lines: Vec<RawLine>, binary: bool) -> FileSearchResult {
 
     let matched_lines = deduped.iter().filter(|line| line.is_match).count();
     if matched_lines == 0 {
-        return FileSearchResult::default();
+        return FileSearchResult {
+            binary,
+            ..FileSearchResult::default()
+        };
     }
 
     let mut blocks: Vec<ContextBlock> = Vec::new();
@@ -318,7 +327,7 @@ fn build_result(mut lines: Vec<RawLine>, binary: bool) -> FileSearchResult {
         path: PathBuf::new(),
         blocks,
         matched_lines,
-        binary: false,
+        binary,
     }
 }
 
@@ -330,6 +339,7 @@ pub struct SearchPlan {
     overrides: Option<Override>,
     search_hidden: bool,
     respect_gitignore: bool,
+    exclude_binary: bool,
     context_before: usize,
     context_after: usize,
 }
@@ -363,6 +373,7 @@ impl SearchPlan {
             overrides,
             search_hidden: options.search_hidden,
             respect_gitignore: options.respect_gitignore,
+            exclude_binary: options.exclude_binary,
             context_before: options.context_before,
             context_after: options.context_after,
         })
@@ -429,6 +440,7 @@ impl SearchPlan {
             overrides,
             search_hidden,
             respect_gitignore,
+            exclude_binary,
             context_before,
             context_after,
         } = self;
@@ -482,6 +494,9 @@ impl SearchPlan {
             if !file_name_filter.matches(relative, &file_name) {
                 continue;
             }
+            if exclude_binary && is_binary_file(path) {
+                continue;
+            }
 
             let metadata = match entry.metadata() {
                 Ok(metadata) => metadata,
@@ -526,6 +541,7 @@ impl SearchPlan {
             overrides,
             search_hidden,
             respect_gitignore,
+            exclude_binary,
             context_before,
             context_after,
         } = self;
@@ -621,6 +637,9 @@ impl SearchPlan {
                             let relative = path.strip_prefix(&root).unwrap_or(path);
                             let file_name = entry.file_name().to_string_lossy();
                             if !file_name_filter.matches(relative, &file_name) {
+                                continue;
+                            }
+                            if exclude_binary && is_binary_file(path) {
                                 continue;
                             }
                             match entry.metadata() {
@@ -1428,6 +1447,7 @@ mod tests {
             exclude_globs: String::new(),
             search_hidden: false,
             respect_gitignore: true,
+            exclude_binary: false,
             context_before: 0,
             context_after: 0,
         }
@@ -1626,6 +1646,74 @@ mod tests {
         assert!(
             files[0].path.ends_with("extra\\lib.rs") || files[0].path.ends_with("extra/lib.rs")
         );
+    }
+
+    #[test]
+    fn binary_detection_keeps_matches_found_before_it() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("late-binary.dat");
+        // The first match is in the first line. The matching line that trips
+        // binary detection comes after enough filler that it is outside the
+        // searcher's initial binary probe (64 KiB), so it is reached by both
+        // the streaming and memory-mapped readers.
+        let mut contents = b"needle\n".to_vec();
+        contents.extend(std::iter::repeat(b'a').take(80 * 1024));
+        contents.extend_from_slice(b"\nneedle\0tail\n");
+        fs::write(&path, contents).unwrap();
+
+        let matcher = ContentMatcher::compile(content(
+            "needle",
+            MatchMode::Literal,
+            CaseMode::Smart,
+            false,
+        ))
+        .unwrap();
+        let result = search_file(&path, &matcher, 0, 0, false).unwrap();
+        assert!(result.binary, "the NUL in the second match marks the file");
+        assert_eq!(result.matched_lines, 1);
+        assert_eq!(result.first_match_text(), Some("needle"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nuls_past_the_initial_probe_do_not_hide_later_matches() {
+        // Mirrors the reported PDF case: a NUL far past the first 64 KiB,
+        // inside a non-matching line, followed by a real match. The default
+        // Windows memory-mapped path must still find the later match, as
+        // ripgrep does.
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("late-nul.dat");
+        let mut contents = vec![b'a'; 80 * 1024];
+        contents.push(0);
+        contents.extend_from_slice(b"\nneedle\n");
+        fs::write(&path, contents).unwrap();
+
+        let matcher = ContentMatcher::compile(content(
+            "needle",
+            MatchMode::Literal,
+            CaseMode::Smart,
+            false,
+        ))
+        .unwrap();
+        let result = search_file(&path, &matcher, 0, 0, false).unwrap();
+        assert_eq!(result.matched_lines, 1);
+        assert_eq!(result.first_match_text(), Some("needle"));
+    }
+
+    #[test]
+    fn exclude_binary_skips_known_and_sniffed_binary_files() {
+        let dir = tempdir().unwrap();
+        write(&dir.path().join("notes.txt"), "needle in text\n");
+        write(&dir.path().join("book.pdf"), "needle in a PDF-named file\n");
+        fs::write(dir.path().join("blob"), b"needle\0binary\n").unwrap();
+
+        let mut options = base_options(dir.path(), "needle");
+        options.exclude_binary = true;
+        let (files, summary) = run(options);
+        assert_eq!(summary.files_scanned, 1);
+        assert_eq!(summary.files_matched, 1);
+        assert_eq!(files.len(), 1);
+        assert!(files[0].path.ends_with("notes.txt"));
     }
 
     #[test]
