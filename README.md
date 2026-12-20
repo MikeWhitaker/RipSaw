@@ -271,10 +271,14 @@ pane lists the folders and files directly inside **In**. It uses the same
 hidden, gitignore, and file filters as search, so it previews the scope a
 search would scan.
 
-- **Table:** click the Name, Modified, or Size header to sort. Folders always
+- **Table:** the Name, Type, Modified, and Size headers sort. Folders always
   appear above files and are sorted separately. The default is Modified
-  newest-first; a newly selected column uses its natural direction (Name
-  ascending, Modified and Size descending). Folder Size is `—`.
+  newest-first; a newly selected column uses its natural direction (Name and
+  Type ascending, Modified and Size descending). Folder Size is `—`.
+- **Type cues:** each row has a color-coded file/folder icon and Type chip
+  (Folder, Code, Document, Image, Media, Archive, Data, Executable, or Other).
+  The active sort header and the folder/file counts use the same accent family.
+  Colour is never the only cue: the chip always spells out the category.
 - **Opening:** single-click selects. Double-click or press Enter with the table
   focused to open; the top **Open** button opens the same selection. Folders
   are entered and update In; files open in the configured editor.

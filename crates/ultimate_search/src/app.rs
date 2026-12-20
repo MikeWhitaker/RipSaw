@@ -9,8 +9,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, EventFilter, FontFamily,
-    FontId, Id, Key, Label, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
-    StrokeKind, TextFormat, Theme, Ui, Vec2, WidgetInfo, WidgetType,
+    FontId, Galley, Id, Key, Label, Layout, Margin, Painter, Pos2, Rect, RichText, ScrollArea,
+    Sense, Shape, Stroke, StrokeKind, TextFormat, Theme, Ui, Vec2, WidgetInfo, WidgetType,
 };
 use rg_search_core::{
     BrowseEntry, BrowseListing, BrowseOptions, BrowsePlan, CaseMode, ContentOptions, FileCache,
@@ -24,9 +24,10 @@ use crate::suggestions::{
     self, DirectoryCache, History, HistoryField, LiveRootCache, TopLevelCache,
 };
 use crate::theme::{
-    self, Palette, CHIP_HEIGHT, CONTROL_HEIGHT, FONT_CODE, FONT_HEADER, FONT_SMALL, FONT_SUMMARY,
-    FONT_TITLE, FONT_UI, HAIRLINE_WIDTH, KEY_CAP_HEIGHT, RADIUS_BAR, RADIUS_CONTAINER,
-    RADIUS_CONTROL, RADIUS_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SUMMARY_HEIGHT,
+    self, Palette, TypeTone, CHIP_HEIGHT, CONTROL_HEIGHT, FONT_CODE, FONT_HEADER, FONT_SMALL,
+    FONT_SUMMARY, FONT_TITLE, FONT_UI, HAIRLINE_WIDTH, KEY_CAP_HEIGHT, RADIUS_BAR, RADIUS_CHIP,
+    RADIUS_CONTAINER, RADIUS_CONTROL, RADIUS_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
+    SUMMARY_HEIGHT,
 };
 use crate::themes::{self, ResolvedTheme, ThemeChoice, ThemeFile, ThemeSelection};
 use crate::widgets::{self, ButtonRole, FieldCompletionState};
@@ -43,10 +44,19 @@ const RESULT_LINE_TRIM_OVERSHOOT: usize = 8;
 /// number or length of lines in the result set.
 const RESULT_LINE_CACHE_LIMIT: usize = 256;
 const BROWSE_FILTER_DEBOUNCE_MS: u64 = 180;
-const BROWSE_ROW_HEIGHT: f32 = 28.0;
-const BROWSE_HEADER_HEIGHT: f32 = 26.0;
+const BROWSE_ROW_HEIGHT: f32 = 30.0;
+const BROWSE_HEADER_HEIGHT: f32 = 28.0;
 const BROWSE_MODIFIED_WIDTH: f32 = 170.0;
 const BROWSE_SIZE_WIDTH: f32 = 96.0;
+const BROWSE_TYPE_WIDTH: f32 = 116.0;
+const BROWSE_TYPE_CHIP_WIDTH: f32 = 92.0;
+const BROWSE_TYPE_CHIP_HEIGHT: f32 = 20.0;
+const BROWSE_ICON_SIZE: f32 = 22.0;
+const BROWSE_ICON_GAP: f32 = SPACE_2;
+const BROWSE_STAT_HEIGHT: f32 = 22.0;
+const BROWSE_STAT_PAD_X: f32 = 10.0;
+const BROWSE_STAT_DOT: f32 = 5.0;
+const BROWSE_STAT_DOT_GAP: f32 = 6.0;
 const BROWSE_CELL_PAD: f32 = 10.0;
 const BROWSE_UP_WIDTH: f32 = 44.0;
 const BROWSE_REFRESH_WIDTH: f32 = 66.0;
@@ -231,6 +241,7 @@ enum Selection {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum BrowseColumn {
     Name,
+    Type,
     Modified,
     Size,
 }
@@ -239,8 +250,69 @@ impl BrowseColumn {
     fn label(self) -> &'static str {
         match self {
             BrowseColumn::Name => "Name",
+            BrowseColumn::Type => "Type",
             BrowseColumn::Modified => "Modified",
             BrowseColumn::Size => "Size",
+        }
+    }
+}
+
+/// Broad content groups used for the Browse table's colour accents and Type
+/// column. The variants are ordered to match the Type column's ascending sort.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum FileCategory {
+    Folder,
+    Code,
+    Document,
+    Image,
+    Media,
+    Archive,
+    Data,
+    Executable,
+    Other,
+}
+
+impl FileCategory {
+    fn label(self) -> &'static str {
+        match self {
+            FileCategory::Folder => "Folder",
+            FileCategory::Code => "Code",
+            FileCategory::Document => "Document",
+            FileCategory::Image => "Image",
+            FileCategory::Media => "Media",
+            FileCategory::Archive => "Archive",
+            FileCategory::Data => "Data",
+            FileCategory::Executable => "Executable",
+            FileCategory::Other => "Other",
+        }
+    }
+
+    fn kind_label(self) -> &'static str {
+        match self {
+            FileCategory::Folder => "folder",
+            FileCategory::Code => "code file",
+            FileCategory::Document => "document file",
+            FileCategory::Image => "image file",
+            FileCategory::Media => "media file",
+            FileCategory::Archive => "archive file",
+            FileCategory::Data => "data file",
+            FileCategory::Executable => "executable file",
+            FileCategory::Other => "other file",
+        }
+    }
+
+    fn tone(self, palette: &Palette) -> TypeTone {
+        let colors = &palette.file_types;
+        match self {
+            FileCategory::Folder => colors.folder,
+            FileCategory::Code => colors.code,
+            FileCategory::Document => colors.document,
+            FileCategory::Image => colors.image,
+            FileCategory::Media => colors.media,
+            FileCategory::Archive => colors.archive,
+            FileCategory::Data => colors.data,
+            FileCategory::Executable => colors.executable,
+            FileCategory::Other => colors.other,
         }
     }
 }
@@ -3578,8 +3650,16 @@ impl UltimateSearchApp {
             && !self.browse_loaded
             && self.browse_error.is_none()
             && self.browse_load_error.is_none();
-        let text = if reading {
-            "Reading folder…".to_string()
+        let max_width = (up_rect.left() - BROWSE_ACTION_GAP - text_left).max(0.0);
+        if reading {
+            let font = widgets::ui_font(FONT_SUMMARY);
+            let galley =
+                widgets::truncated_galley(ui, "Reading folder…", &font, palette.muted, max_width);
+            ui.painter().galley(
+                Pos2::new(text_left, center_y - galley.size().y * 0.5),
+                galley,
+                palette.muted,
+            );
         } else {
             let folders = self
                 .browse_entries
@@ -3587,16 +3667,42 @@ impl UltimateSearchApp {
                 .filter(|entry| entry.is_dir)
                 .count() as u64;
             let files = self.browse_entries.len() as u64 - folders;
-            format_browse_counts(folders, files)
-        };
-        let max_width = (up_rect.left() - BROWSE_ACTION_GAP - text_left).max(0.0);
-        let font = widgets::ui_font(FONT_SUMMARY);
-        let galley = widgets::truncated_galley(ui, &text, &font, palette.muted, max_width);
-        ui.painter().galley(
-            Pos2::new(text_left, center_y - galley.size().y * 0.5),
-            galley,
-            palette.muted,
-        );
+            let font = widgets::ui_font(FONT_SUMMARY);
+            let folder_tone = palette.file_types.folder;
+            let file_tone = TypeTone {
+                fg: palette.accent,
+                bg: palette.accent_soft,
+            };
+            let folder_text = format_browse_group(folders, "folder");
+            let file_text = format_browse_group(files, "file");
+            let folder_galley =
+                ui.fonts(|fonts| fonts.layout_no_wrap(folder_text, font.clone(), folder_tone.fg));
+            let file_galley =
+                ui.fonts(|fonts| fonts.layout_no_wrap(file_text, font.clone(), file_tone.fg));
+            let chip_gap = BROWSE_ACTION_GAP;
+            let total_width = browse_stat_chip_width(&folder_galley)
+                + chip_gap
+                + browse_stat_chip_width(&file_galley);
+            if total_width <= max_width {
+                let width =
+                    paint_browse_stat_chip(ui, text_left, center_y, folder_galley, folder_tone);
+                paint_browse_stat_chip(
+                    ui,
+                    text_left + width + chip_gap,
+                    center_y,
+                    file_galley,
+                    file_tone,
+                );
+            } else {
+                let text = format_browse_counts(folders, files);
+                let galley = widgets::truncated_galley(ui, &text, &font, palette.muted, max_width);
+                ui.painter().galley(
+                    Pos2::new(text_left, center_y - galley.size().y * 0.5),
+                    galley,
+                    palette.muted,
+                );
+            }
+        }
 
         if up_clicked {
             self.browse_go_up();
@@ -3720,19 +3826,27 @@ impl UltimateSearchApp {
 
     fn render_browse_table(&mut self, ui: &mut Ui, palette: &Palette) {
         let grid_width = ui.available_width();
-        let name_width = (grid_width - BROWSE_MODIFIED_WIDTH - BROWSE_SIZE_WIDTH).max(120.0);
+        let name_width =
+            (grid_width - BROWSE_TYPE_WIDTH - BROWSE_MODIFIED_WIDTH - BROWSE_SIZE_WIDTH).max(120.0);
         let header_height = BROWSE_HEADER_HEIGHT;
 
         let (_, header_rect) = ui.allocate_space(Vec2::new(grid_width, header_height));
+        ui.painter().rect_filled(
+            header_rect,
+            CornerRadius::same(RADIUS_CONTROL),
+            palette.panel_bg,
+        );
         let center_y = header_rect.center().y;
         let column_edges = [
             0.0,
             name_width,
-            name_width + BROWSE_MODIFIED_WIDTH,
+            name_width + BROWSE_TYPE_WIDTH,
+            name_width + BROWSE_TYPE_WIDTH + BROWSE_MODIFIED_WIDTH,
             grid_width,
         ];
         let columns = [
             BrowseColumn::Name,
+            BrowseColumn::Type,
             BrowseColumn::Modified,
             BrowseColumn::Size,
         ];
@@ -3777,7 +3891,7 @@ impl UltimateSearchApp {
             let label = self.browse_sort.header_text(*column);
             let active = self.browse_sort.column == *column;
             let color = if active {
-                palette.text_strong
+                palette.accent
             } else {
                 palette.muted
             };
@@ -3788,6 +3902,13 @@ impl UltimateSearchApp {
                     &header_font,
                     color,
                     (name_width - 2.0 * BROWSE_CELL_PAD).max(0.0),
+                ),
+                BrowseColumn::Type => widgets::truncated_galley(
+                    ui,
+                    &label,
+                    &header_font,
+                    color,
+                    (BROWSE_TYPE_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
                 ),
                 BrowseColumn::Modified => widgets::truncated_galley(
                     ui,
@@ -3805,11 +3926,22 @@ impl UltimateSearchApp {
                 ),
             };
             let x = match column {
-                BrowseColumn::Name | BrowseColumn::Modified => {
+                BrowseColumn::Name | BrowseColumn::Type | BrowseColumn::Modified => {
                     header_rect.left() + column_edges[index] + BROWSE_CELL_PAD
                 }
                 BrowseColumn::Size => header_rect.right() - BROWSE_CELL_PAD - galley.size().x,
             };
+            if active {
+                let pill_rect = Rect::from_center_size(
+                    Pos2::new(x + galley.size().x * 0.5, center_y),
+                    Vec2::new(galley.size().x + 2.0 * SPACE_2, 20.0),
+                );
+                ui.painter().rect_filled(
+                    pill_rect,
+                    CornerRadius::same(RADIUS_CHIP),
+                    palette.accent_soft,
+                );
+            }
             ui.painter().galley(
                 Pos2::new(x, center_y - galley.size().y * 0.5),
                 galley,
@@ -3955,6 +4087,17 @@ impl UltimateSearchApp {
                             activate = Some((entry.path.clone(), entry.is_dir));
                         }
 
+                        let category = file_category(&entry.name, entry.is_dir);
+                        let icon_rect = Rect::from_center_size(
+                            Pos2::new(
+                                rect.left() + BROWSE_CELL_PAD + BROWSE_ICON_SIZE * 0.5,
+                                rect.center().y,
+                            ),
+                            Vec2::splat(BROWSE_ICON_SIZE),
+                        );
+                        paint_browse_type_icon(ui.painter(), icon_rect, category, palette);
+
+                        let name_x = icon_rect.right() + BROWSE_ICON_GAP;
                         let name_color = if selected || entry.is_dir {
                             palette.text_strong
                         } else {
@@ -3965,16 +4108,22 @@ impl UltimateSearchApp {
                             &entry.name,
                             &name_font,
                             name_color,
-                            (name_width - 2.0 * BROWSE_CELL_PAD).max(0.0),
+                            (name_width - (name_x - rect.left()) - BROWSE_CELL_PAD).max(0.0),
                         );
                         ui.painter().galley(
-                            Pos2::new(
-                                rect.left() + BROWSE_CELL_PAD,
-                                rect.center().y - name_galley.size().y * 0.5,
-                            ),
+                            Pos2::new(name_x, rect.center().y - name_galley.size().y * 0.5),
                             name_galley,
                             name_color,
                         );
+
+                        let type_rect = Rect::from_min_size(
+                            Pos2::new(
+                                rect.left() + name_width + BROWSE_CELL_PAD,
+                                rect.center().y - BROWSE_TYPE_CHIP_HEIGHT * 0.5,
+                            ),
+                            Vec2::new(BROWSE_TYPE_CHIP_WIDTH, BROWSE_TYPE_CHIP_HEIGHT),
+                        );
+                        paint_browse_type_chip(ui, type_rect, category, palette);
 
                         let modified = format_browse_modified(entry.modified);
                         let modified_galley = widgets::truncated_galley(
@@ -3986,7 +4135,7 @@ impl UltimateSearchApp {
                         );
                         ui.painter().galley(
                             Pos2::new(
-                                rect.left() + name_width + BROWSE_CELL_PAD,
+                                rect.left() + name_width + BROWSE_TYPE_WIDTH + BROWSE_CELL_PAD,
                                 rect.center().y - modified_galley.size().y * 0.5,
                             ),
                             modified_galley,
@@ -4013,7 +4162,7 @@ impl UltimateSearchApp {
                             palette.muted,
                         );
 
-                        let kind = if entry.is_dir { "folder" } else { "file" };
+                        let kind = category.kind_label();
                         response.widget_info(|| {
                             WidgetInfo::labeled(
                                 WidgetType::SelectableLabel,
@@ -4763,6 +4912,205 @@ fn summary_galley(
     ui.fonts(|fonts| fonts.layout_job(job))
 }
 
+/// Classify a Browse entry by its filename extension. Classification is
+/// deliberately presentation-only: it never changes filtering or search scope.
+fn file_category(name: &str, is_dir: bool) -> FileCategory {
+    if is_dir {
+        return FileCategory::Folder;
+    }
+
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        ".editorconfig"
+            | ".env"
+            | ".eslintrc"
+            | ".gitattributes"
+            | ".gitignore"
+            | ".npmrc"
+            | ".prettierrc"
+    ) {
+        return FileCategory::Data;
+    }
+    if matches!(
+        lower.as_str(),
+        "authors" | "changelog" | "contributing" | "license" | "licence" | "notice" | "readme"
+    ) {
+        return FileCategory::Document;
+    }
+    if matches!(
+        lower.as_str(),
+        "build"
+            | "cmakelists.txt"
+            | "dockerfile"
+            | "gemfile"
+            | "justfile"
+            | "makefile"
+            | "procfile"
+            | "rakefile"
+            | "vagrantfile"
+    ) {
+        return FileCategory::Code;
+    }
+
+    let extension = Path::new(name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    match extension.as_str() {
+        "asm" | "bash" | "bat" | "c" | "cc" | "cjs" | "clj" | "cljs" | "cmd" | "cpp" | "cs"
+        | "css" | "cxx" | "dart" | "erl" | "ex" | "exs" | "fish" | "fs" | "fsx" | "go" | "gql"
+        | "graphql" | "h" | "hh" | "hpp" | "hs" | "htm" | "html" | "java" | "js" | "jsx" | "kt"
+        | "kts" | "less" | "lua" | "m" | "mjs" | "mm" | "nim" | "php" | "proto" | "ps1"
+        | "psm1" | "py" | "pyw" | "r" | "rb" | "rs" | "sass" | "scala" | "scss" | "sh" | "sol"
+        | "sql" | "svelte" | "swift" | "ts" | "tsx" | "vb" | "vim" | "vue" | "wasm" | "zig"
+        | "zsh" => FileCategory::Code,
+        "adoc" | "doc" | "docx" | "epub" | "key" | "markdown" | "md" | "mdx" | "numbers"
+        | "odp" | "ods" | "odt" | "pages" | "pdf" | "ppt" | "pptx" | "rst" | "rtf" | "tex"
+        | "txt" | "xls" | "xlsx" => FileCategory::Document,
+        "ai" | "avif" | "bmp" | "cr2" | "dng" | "eps" | "fig" | "gif" | "heic" | "heif" | "ico"
+        | "jfif" | "jpeg" | "jpg" | "nef" | "png" | "psd" | "raw" | "sketch" | "svg" | "tif"
+        | "tiff" | "webp" => FileCategory::Image,
+        "3gp" | "aac" | "avi" | "flac" | "flv" | "m4a" | "m4b" | "m4v" | "mid" | "midi" | "mkv"
+        | "mov" | "mp3" | "mp4" | "mpeg" | "mpg" | "ogg" | "opus" | "wav" | "webm" | "wma"
+        | "wmv" => FileCategory::Media,
+        "7z" | "apk" | "bz2" | "cab" | "deb" | "dmg" | "ear" | "gz" | "ipa" | "iso" | "jar"
+        | "lz4" | "lzma" | "nupkg" | "rar" | "rpm" | "tar" | "tbz2" | "tgz" | "txz" | "war"
+        | "whl" | "xz" | "zip" | "zst" => FileCategory::Archive,
+        "arrow" | "avro" | "cfg" | "conf" | "config" | "csv" | "dat" | "db" | "env" | "ini"
+        | "json" | "json5" | "jsonc" | "jsonl" | "lock" | "log" | "ndjson" | "orc" | "parquet"
+        | "properties" | "sqlite" | "sqlite3" | "toml" | "tsv" | "xml" | "xsd" | "xsl" | "yaml"
+        | "yml" => FileCategory::Data,
+        "a" | "app" | "appimage" | "appx" | "bin" | "bundle" | "class" | "com" | "dll"
+        | "dylib" | "elf" | "exe" | "lib" | "msi" | "msix" | "o" | "obj" | "out" | "pdb" | "so"
+        | "sys" => FileCategory::Executable,
+        _ => FileCategory::Other,
+    }
+}
+
+fn paint_browse_type_icon(
+    painter: &Painter,
+    rect: Rect,
+    category: FileCategory,
+    palette: &Palette,
+) {
+    let tone = category.tone(palette);
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
+
+    if category == FileCategory::Folder {
+        let left = rect.left() + 4.0;
+        let right = rect.right() - 4.0;
+        let top = rect.top() + 4.5;
+        let bottom = rect.bottom() - 4.5;
+        let tab = Rect::from_min_max(Pos2::new(left, top + 0.5), Pos2::new(left + 6.0, top + 5.0));
+        let body = Rect::from_min_max(Pos2::new(left, top + 3.0), Pos2::new(right, bottom));
+        painter.rect_filled(tab, CornerRadius::same(1), tone.fg);
+        painter.rect_filled(body, CornerRadius::same(2), tone.fg);
+        painter.line_segment(
+            [
+                Pos2::new(left + 2.5, top + 6.0),
+                Pos2::new(right - 2.5, top + 6.0),
+            ],
+            Stroke::new(1.0_f32, tone.bg),
+        );
+    } else {
+        let left = rect.left() + 5.0;
+        let right = rect.right() - 5.0;
+        let top = rect.top() + 4.0;
+        let bottom = rect.bottom() - 4.0;
+        let fold = 5.0;
+        let body = vec![
+            Pos2::new(left, top),
+            Pos2::new(right - fold, top),
+            Pos2::new(right, top + fold),
+            Pos2::new(right, bottom),
+            Pos2::new(left, bottom),
+        ];
+        painter.add(Shape::convex_polygon(body, tone.fg, Stroke::NONE));
+        let folded_corner = vec![
+            Pos2::new(right - fold, top),
+            Pos2::new(right, top + fold),
+            Pos2::new(right - fold, top + fold),
+        ];
+        painter.add(Shape::convex_polygon(
+            folded_corner,
+            tone.fg.gamma_multiply(0.72),
+            Stroke::NONE,
+        ));
+        painter.line_segment(
+            [
+                Pos2::new(left + 2.5, top + 7.0),
+                Pos2::new(right - 2.5, top + 7.0),
+            ],
+            Stroke::new(1.0_f32, tone.bg),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(left + 2.5, top + 10.0),
+                Pos2::new(right - 3.5, top + 10.0),
+            ],
+            Stroke::new(1.0_f32, tone.bg),
+        );
+    }
+}
+
+fn paint_browse_type_chip(ui: &Ui, rect: Rect, category: FileCategory, palette: &Palette) {
+    let tone = category.tone(palette);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
+    let font = widgets::ui_font(FONT_SMALL);
+    let galley = widgets::truncated_galley(
+        ui,
+        category.label(),
+        &font,
+        tone.fg,
+        (rect.width() - 2.0 * SPACE_2).max(0.0),
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + SPACE_2,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        tone.fg,
+    );
+}
+
+fn browse_stat_chip_width(galley: &Galley) -> f32 {
+    galley.size().x + BROWSE_STAT_DOT + BROWSE_STAT_DOT_GAP + 2.0 * BROWSE_STAT_PAD_X
+}
+
+fn paint_browse_stat_chip(
+    ui: &Ui,
+    left: f32,
+    center_y: f32,
+    galley: Arc<Galley>,
+    tone: TypeTone,
+) -> f32 {
+    let width = browse_stat_chip_width(&galley);
+    let rect = Rect::from_min_size(
+        Pos2::new(left, center_y - BROWSE_STAT_HEIGHT * 0.5),
+        Vec2::new(width, BROWSE_STAT_HEIGHT),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
+    painter.circle_filled(
+        Pos2::new(left + BROWSE_STAT_PAD_X + BROWSE_STAT_DOT * 0.5, center_y),
+        BROWSE_STAT_DOT * 0.5,
+        tone.fg,
+    );
+    painter.galley(
+        Pos2::new(
+            left + BROWSE_STAT_PAD_X + BROWSE_STAT_DOT + BROWSE_STAT_DOT_GAP,
+            center_y - galley.size().y * 0.5,
+        ),
+        galley,
+        tone.fg,
+    );
+    width
+}
+
 fn sort_browse_entries(entries: &mut [BrowseEntry], sort: BrowseSort) {
     entries.sort_by(|a, b| {
         let group_order = b.is_dir.cmp(&a.is_dir);
@@ -4773,6 +5121,14 @@ fn sort_browse_entries(entries: &mut [BrowseEntry], sort: BrowseSort) {
         let primary = match sort.column {
             BrowseColumn::Name => {
                 let order = natural_name_cmp(&a.name, &b.name);
+                if sort.descending {
+                    order.reverse()
+                } else {
+                    order
+                }
+            }
+            BrowseColumn::Type => {
+                let order = file_category(&a.name, a.is_dir).cmp(&file_category(&b.name, b.is_dir));
                 if sort.descending {
                     order.reverse()
                 } else {
@@ -4867,13 +5223,20 @@ fn natural_name_cmp(a: &str, b: &str) -> Ordering {
     }
 }
 
+fn format_browse_group(count: u64, singular: &str) -> String {
+    let label = if count == 1 {
+        singular.to_string()
+    } else {
+        format!("{singular}s")
+    };
+    format!("{} {label}", format_count(count))
+}
+
 fn format_browse_counts(folders: u64, files: u64) -> String {
-    let folder_label = if folders == 1 { "folder" } else { "folders" };
-    let file_label = if files == 1 { "file" } else { "files" };
     format!(
-        "{} {folder_label} · {} {file_label}",
-        format_count(folders),
-        format_count(files)
+        "{} · {}",
+        format_browse_group(folders, "folder"),
+        format_browse_group(files, "file")
     )
 }
 
@@ -5673,6 +6036,9 @@ mod tests {
         assert!(sort.descending);
         sort.header_clicked(BrowseColumn::Size);
         assert!(sort.descending);
+        sort.header_clicked(BrowseColumn::Type);
+        assert!(!sort.descending);
+        assert_eq!(sort.header_text(BrowseColumn::Type), "Type ↑");
 
         let mut entries = vec![
             browse_entry("file10.txt", false, Some(1), Some(10)),
@@ -5694,6 +6060,60 @@ mod tests {
         sort_browse_entries(&mut entries, sort);
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["File1.txt", "file2.txt", "file10.txt"]);
+    }
+
+    #[test]
+    fn browse_file_categories_cover_common_types_and_special_names() {
+        assert_eq!(file_category("src", true), FileCategory::Folder);
+        assert_eq!(file_category("Dockerfile", false), FileCategory::Code);
+        assert_eq!(file_category("main.RS", false), FileCategory::Code);
+        assert_eq!(file_category("Makefile", false), FileCategory::Code);
+        assert_eq!(file_category("README.md", false), FileCategory::Document);
+        assert_eq!(file_category("LICENSE", false), FileCategory::Document);
+        assert_eq!(file_category("photo.PNG", false), FileCategory::Image);
+        assert_eq!(file_category("song.flac", false), FileCategory::Media);
+        assert_eq!(file_category("bundle.tar.gz", false), FileCategory::Archive);
+        assert_eq!(file_category("Cargo.toml", false), FileCategory::Data);
+        assert_eq!(file_category(".gitignore", false), FileCategory::Data);
+        assert_eq!(file_category("app.exe", false), FileCategory::Executable);
+        assert_eq!(file_category("mystery", false), FileCategory::Other);
+    }
+
+    #[test]
+    fn browse_type_sort_groups_files_by_category_then_name() {
+        let mut entries = vec![
+            browse_entry("docs", true, Some(1), None),
+            browse_entry("notes.txt", false, Some(1), Some(1)),
+            browse_entry("main.rs", false, Some(1), Some(1)),
+            browse_entry("photo.png", false, Some(1), Some(1)),
+            browse_entry("README.md", false, Some(1), Some(1)),
+            browse_entry("archive.zip", false, Some(1), Some(1)),
+            browse_entry("app.exe", false, Some(1), Some(1)),
+            browse_entry("mystery.dat", false, Some(1), Some(1)),
+            browse_entry("Makefile", false, Some(1), Some(1)),
+        ];
+        sort_browse_entries(
+            &mut entries,
+            BrowseSort {
+                column: BrowseColumn::Type,
+                descending: false,
+            },
+        );
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "docs",
+                "main.rs",
+                "Makefile",
+                "notes.txt",
+                "README.md",
+                "photo.png",
+                "archive.zip",
+                "mystery.dat",
+                "app.exe",
+            ]
+        );
     }
 
     #[test]

@@ -1070,6 +1070,7 @@ fn palette_from_theme(theme: &VscodeTheme) -> Palette {
         button_active,
         button_border,
         disabled_bg,
+        file_types: base.file_types,
     }
 }
 

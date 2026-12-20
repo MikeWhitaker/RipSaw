@@ -16,28 +16,36 @@ In         [ C:\Data\Repos\UltimateSearch ]                                     
            Case sensitive  Smart case  Whole word  Context - 2 +         Filters 0
 ------------------------------------------------------------------------------
 4 folders · 4 files                                              Up    Refresh
-Name                                         Modified ↓               Size
-docs                                         2026-12-20 10:15            —
-crates                                       2026-12-20 09:42            —
-scripts                                      2026-12-18 22:03            —
-samples                                      2026-12-16 11:27            —
-README.md                                    2026-12-20 10:15       24.1 KB
-Cargo.toml                                   2026-12-20 09:12        1.2 KB
-Cargo.lock                                   2026-12-20 09:12       58.1 KB
-LICENSE                                      2026-12-01 12:00        1.1 KB
+Name                          Type        Modified ↓               Size
+docs                          Folder      2026-12-20 10:15            —
+crates                        Folder      2026-12-20 09:42            —
+scripts                       Folder      2026-12-18 22:03            —
+samples                       Folder      2026-12-16 11:27            —
+README.md                     Document    2026-12-20 10:15       24.1 KB
+Cargo.toml                    Data        2026-12-20 09:12        1.2 KB
+Cargo.lock                    Data        2026-12-20 09:12       58.1 KB
+LICENSE                       Document    2026-12-01 12:00        1.1 KB
 ```
 
-The In field remains the single path display. The browse strip shows only
-visible item counts on the left, with quiet Up and Refresh controls on the
+The In field remains the single path display. The browse strip shows colored
+folder and file counts on the left, with quiet Up and Refresh controls on the
 right.
 
 ## Table
 
-- Columns: **Name**, **Modified**, **Size**. All three headers sort.
+- Columns: **Name**, **Type**, **Modified**, **Size**. All four headers sort.
 - Folders always stay above files. Column sorting applies within each group.
-  The active header shows an arrow.
+  Type sorts by broad category, then by natural file name. The active header
+  shows an arrow and an accent pill.
+- Each row has a category-tinted icon tile and a labelled Type chip. The
+  categories are Folder, Code, Document, Image, Media, Archive, Data,
+  Executable, and Other. The icon shape and chip text carry the same meaning
+  without relying on colour.
+- The Exclude binary files filter still applies before rows are shown; clearing
+  it reveals binary-extension items such as images, archives, and executables.
 - The default sort is Modified newest-first. A newly selected column uses its
-  natural direction: Name ascending, Modified descending, Size descending.
+  natural direction: Name and Type ascending, Modified descending, Size
+  descending.
 - Folder Size is `—`; no per-folder scanning is performed for it.
 - Modified times are shown in local time as `YYYY-MM-DD HH:mm`.
 - File sizes use human-readable units.
@@ -46,6 +54,15 @@ right.
 - Double-click or Enter while the table has focus opens the selected row:
   a folder is entered (the scope changes); a file opens in the configured
   editor. The top Open button activates the same selection.
+
+## Visual reference
+
+Dark and light builds of the table. Both captures clear **Exclude binary files**
+so every category is represented in one view.
+
+![Browse file list in the dark theme](ui-browse-color/dark.png)
+
+![Browse file list in the light theme](ui-browse-color/light.png)
 
 ## Scope and navigation
 

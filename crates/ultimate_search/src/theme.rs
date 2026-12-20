@@ -47,6 +47,69 @@ pub const FOCUS_RING_EXPAND: f32 = 2.0;
 pub const FOCUS_RING_WIDTH: f32 = 1.5;
 pub const HAIRLINE_WIDTH: f32 = 1.0;
 
+/// Foreground/background pair for a file-type accent (icon tile or type chip).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TypeTone {
+    pub fg: Color32,
+    pub bg: Color32,
+}
+
+/// Semantic accents for the Browse table's file categories.
+///
+/// These are deliberately separate from the success/warning/danger palette:
+/// colour here classifies content, it does not communicate state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileTypeColors {
+    pub folder: TypeTone,
+    pub code: TypeTone,
+    pub document: TypeTone,
+    pub image: TypeTone,
+    pub media: TypeTone,
+    pub archive: TypeTone,
+    pub data: TypeTone,
+    pub executable: TypeTone,
+    pub other: TypeTone,
+}
+
+impl FileTypeColors {
+    pub fn for_dark(dark: bool) -> FileTypeColors {
+        if dark {
+            FileTypeColors {
+                folder: TypeTone::new(0xed, 0xb4, 0x4f, 0x3a, 0x2e, 0x18),
+                code: TypeTone::new(0x6c, 0xb6, 0xff, 0x1e, 0x30, 0x48),
+                document: TypeTone::new(0xc7, 0xa6, 0xff, 0x32, 0x26, 0x4a),
+                image: TypeTone::new(0xff, 0x8f, 0xb8, 0x45, 0x24, 0x3a),
+                media: TypeTone::new(0x62, 0xd4, 0x9a, 0x17, 0x3b, 0x2a),
+                archive: TypeTone::new(0xff, 0x9f, 0x5a, 0x48, 0x2b, 0x18),
+                data: TypeTone::new(0x4f, 0xd6, 0xc4, 0x17, 0x3a, 0x38),
+                executable: TypeTone::new(0xff, 0x7b, 0x72, 0x4a, 0x1f, 0x22),
+                other: TypeTone::new(0xaa, 0xb4, 0xc0, 0x2b, 0x33, 0x3d),
+            }
+        } else {
+            FileTypeColors {
+                folder: TypeTone::new(0x8a, 0x52, 0x00, 0xff, 0xf0, 0xd6),
+                code: TypeTone::new(0x05, 0x50, 0xae, 0xdc, 0xeb, 0xfc),
+                document: TypeTone::new(0x66, 0x39, 0xba, 0xf0, 0xe8, 0xff),
+                image: TypeTone::new(0xa1, 0x2a, 0x74, 0xff, 0xe3, 0xf1),
+                media: TypeTone::new(0x11, 0x63, 0x29, 0xda, 0xfb, 0xe1),
+                archive: TypeTone::new(0x95, 0x38, 0x00, 0xff, 0xe8, 0xd5),
+                data: TypeTone::new(0x0b, 0x62, 0x5b, 0xd7, 0xf4, 0xf0),
+                executable: TypeTone::new(0xa4, 0x0e, 0x26, 0xff, 0xe1, 0xe1),
+                other: TypeTone::new(0x4d, 0x56, 0x5f, 0xee, 0xf1, 0xf4),
+            }
+        }
+    }
+}
+
+impl TypeTone {
+    const fn new(fg_r: u8, fg_g: u8, fg_b: u8, bg_r: u8, bg_g: u8, bg_b: u8) -> TypeTone {
+        TypeTone {
+            fg: Color32::from_rgb(fg_r, fg_g, fg_b),
+            bg: Color32::from_rgb(bg_r, bg_g, bg_b),
+        }
+    }
+}
+
 /// Colours shared by egui widgets, custom controls, and the painted result rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
@@ -89,6 +152,8 @@ pub struct Palette {
     pub button_active: Color32,
     pub button_border: Color32,
     pub disabled_bg: Color32,
+    /// Category accents used by the Browse file list.
+    pub file_types: FileTypeColors,
 }
 
 impl Palette {
@@ -132,6 +197,7 @@ impl Palette {
                 button_active: Color32::from_rgb(0x3a, 0x41, 0x4a),
                 button_border: Color32::from_rgb(0x3f, 0x47, 0x52),
                 disabled_bg: Color32::from_rgb(0x24, 0x28, 0x2d),
+                file_types: FileTypeColors::for_dark(true),
             }
         } else {
             Palette {
@@ -172,6 +238,7 @@ impl Palette {
                 button_active: Color32::from_rgb(0xe7, 0xeb, 0xf0),
                 button_border: Color32::from_rgb(0xd5, 0xda, 0xe0),
                 disabled_bg: Color32::from_rgb(0xf1, 0xf3, 0xf5),
+                file_types: FileTypeColors::for_dark(false),
             }
         }
     }
