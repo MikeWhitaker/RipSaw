@@ -376,7 +376,7 @@ fn run_search(args: &Args) -> Result<(), String> {
     {
         let threads = args.usize("threads", 0);
         if threads > 0 {
-            std::env::set_var("ULTIMATESEARCH_SEARCH_THREADS", threads.to_string());
+            std::env::set_var("RIPSAW_SEARCH_THREADS", threads.to_string());
         }
     }
     let extra = format!(

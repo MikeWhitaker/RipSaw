@@ -1,4 +1,4 @@
-# UltimateSearch UI redesign
+# RipSaw UI redesign
 
 This pass kept the search engine, worker behavior, shortcuts, and fixture semantics
 unchanged and rebuilt the visual layer around three rows of aligned controls, a
@@ -48,12 +48,12 @@ collapsible filter panel, and a more scannable result pane.
 
 | File | Change |
 |---|---|
-| `crates/ultimate_search/src/theme.rs` | Design tokens, light/dark palettes, typography, widget visuals, floating scroll style |
-| `crates/ultimate_search/src/widgets.rs` (new) | Reusable custom-painted controls: action button, segmented mode control, toggle chip, text field, filters trigger, context stepper, key hints, focus rings |
-| `crates/ultimate_search/src/app.rs` | Three-row control grid, filter disclosure/card, results summary and callouts, relative-path headers, per-file counts, selected/hover/gutter painting, empty states, tests |
-| `crates/ultimate_search/src/main.rs` | Only `mod widgets;` added (perf-instrument wiring predates this pass) |
+| `crates/ripsaw/src/theme.rs` | Design tokens, light/dark palettes, typography, widget visuals, floating scroll style |
+| `crates/ripsaw/src/widgets.rs` (new) | Reusable custom-painted controls: action button, segmented mode control, toggle chip, text field, filters trigger, context stepper, key hints, focus rings |
+| `crates/ripsaw/src/app.rs` | Three-row control grid, filter disclosure/card, results summary and callouts, relative-path headers, per-file counts, selected/hover/gutter painting, empty states, tests |
+| `crates/ripsaw/src/main.rs` | Only `mod widgets;` added (perf-instrument wiring predates this pass) |
 | `README.md` | Corrected the gap marker (`…`), opening behavior, summary-bar wording, and the new location of the editor label |
-| `docs/ultimate-search.png` | Fresh dark-theme default-size result screenshot |
+| `docs/ripsaw.png` | Fresh dark-theme default-size result screenshot |
 | `docs/ui-redesign-report.md` | This report |
 | `docs/ui-redesign/` | Verification screenshots and overview sheets |
 
@@ -70,13 +70,13 @@ cargo fmt --check                                  exit 0
 cargo test --workspace                             exit 0
   rg_search_core: 27 passed
   rg_tc:           6 passed
-  ultimate_search: 8 passed
+  ripsaw: 8 passed
 cargo clippy --workspace --all-targets             exit 0
-  ultimate_search: 0 warnings
+  ripsaw: 0 warnings
   pre-existing rg_search_core / rg_tc warnings remain
-cargo build -p ultimate_search                     exit 0
-cargo build -p ultimate_search --release           exit 0
-cargo build -p ultimate_search --features perf-instrument  exit 0
+cargo build -p ripsaw                     exit 0
+cargo build -p ripsaw --release           exit 0
+cargo build -p ripsaw --features perf-instrument  exit 0
 ```
 
 Manual checks against the fixture and a 45,000-file cancellation corpus:

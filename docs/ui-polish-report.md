@@ -1,11 +1,11 @@
-# UltimateSearch UI polish report
+# RipSaw UI polish report
 
 This pass audited the running desktop app and made a small, focused set of
 behavior-preserving changes. The work sits on top of the uncommitted prior pass
 that promoted **File name** to the first field and tightened the Filters card;
 that layout, its tests, and its documentation were preserved.
 
-- **App:** `crates/ultimate_search`, `eframe`/`egui` 0.31.1, `glow` renderer,
+- **App:** `crates/ripsaw`, `eframe`/`egui` 0.31.1, `glow` renderer,
   native Windows title bar.
 - **Fixture:** temporary folder with nested directories, Unicode and long names,
   long lines, ignored/hidden files, and 24 filler files, plus a
@@ -136,13 +136,13 @@ keyboard plan. No shortcut was added, removed, or rebound.
 
 | File | Why |
 |---|---|
-| `crates/ultimate_search/src/app.rs` | Enter focus restoration; contextual search empty states; error precedence in summary/empty state; Preferences picker focus ring; Shortcuts menu item; shortcut-help and Search-tooltip copy; focused regression tests. |
-| `crates/ultimate_search/src/widgets.rs` | Shared text field claims Esc in its egui focus-lock filter so the app's layered Esc handling can run without losing focus. Added a widget test. |
+| `crates/ripsaw/src/app.rs` | Enter focus restoration; contextual search empty states; error precedence in summary/empty state; Preferences picker focus ring; Shortcuts menu item; shortcut-help and Search-tooltip copy; focused regression tests. |
+| `crates/ripsaw/src/widgets.rs` | Shared text field claims Esc in its egui focus-lock filter so the app's layered Esc handling can run without losing focus. Added a widget test. |
 | `README.md` | Mention the new top-bar **Shortcuts** entry. |
 | `docs/keyboard-navigation-plan.md` | Keep the discoverability notes synchronized with the menu entry and contextual empty-state hints. |
 | `docs/ui-polish/` | New before/after evidence folder. |
 | `docs/ui-polish-report.md` | This report. |
-| `docs/ultimate-search.png` | Replaced the stale screenshot (it predated the File name row and current menu bar) with the final dark default-size search view. |
+| `docs/ripsaw.png` | Replaced the stale screenshot (it predated the File name row and current menu bar) with the final dark default-size search view. |
 
 No changes were made to `theme.rs`, `themes.rs`, any theme file,
 `rg_search_core`, `rg_tc`, packaging, scripts, or the renderer.
@@ -189,10 +189,10 @@ inventing a baseline.
 | Command | Baseline (session start) | Final |
 |---|---|---|
 | `cargo fmt --check` | not captured before editing | exit 0 |
-| `cargo test --workspace` | exit 0 — 32 `rg_search_core` + 6 `rg_tc` + 70 `ultimate_search` tests passed | exit 0 — 32 + 6 + 73 tests passed; doc-tests 0 |
+| `cargo test --workspace` | exit 0 — 32 `rg_search_core` + 6 `rg_tc` + 70 `ripsaw` tests passed | exit 0 — 32 + 6 + 73 tests passed; doc-tests 0 |
 | `cargo clippy --workspace --all-targets` | not captured before editing | exit 0; only warnings in unchanged code (below) |
-| `cargo build -p ultimate_search` | passed (debug binary used for the baseline captures) | exit 0 |
-| `cargo build -p ultimate_search --features perf-instrument` | not captured before editing | exit 0 |
+| `cargo build -p ripsaw` | passed (debug binary used for the baseline captures) | exit 0 |
+| `cargo build -p ripsaw --features perf-instrument` | not captured before editing | exit 0 |
 
 No new crate, feature, dependency, or renderer was introduced. The
 `perf-instrument` build is a compile-only check in this pass; no new perf
@@ -206,7 +206,7 @@ These are present in code this task did not change:
   and a manual char comparison) plus 3 example warnings.
 - `rg_tc`: 2 lib warnings (two unsafe functions missing `# Safety` sections,
   repeated in its test target).
-- `ultimate_search`: 3 `clippy::single_range_in_vec_init` warnings in the
+- `ripsaw`: 3 `clippy::single_range_in_vec_init` warnings in the
   pre-existing `prepare_line_display` tests. The changed UI code, its new tests,
   and the production binary report no warnings.
 

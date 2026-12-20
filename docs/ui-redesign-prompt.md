@@ -1,14 +1,14 @@
-# UI redesign prompt — make UltimateSearch tight and sleek
+# UI redesign prompt — make RipSaw tight and sleek
 
 You are a senior Windows desktop UI engineer and visual designer. The repository is
-`C:\Data\Repos\UltimateSearch`; the desktop client is `crates/ultimate_search`
+`C:\Data\Repos\UltimateSearch`; the desktop client is `crates/ripsaw`
 (Rust, edition 2021, eframe/egui 0.31). The current dark-theme screenshot is
-`docs/ultimate-search.png`; the UI code lives mainly in
-`crates/ultimate_search/src/app.rs`, `theme.rs`, and `main.rs`.
+`docs/ripsaw.png`; the UI code lives mainly in
+`crates/ripsaw/src/app.rs`, `theme.rs`, and `main.rs`.
 
 ## Objective
 
-Redesign the UltimateSearch window so it feels **tight and sleek**: dense but
+Redesign the RipSaw window so it feels **tight and sleek**: dense but
 composed, precisely aligned, clearly hierarchical, calm, and polished in both
 light and dark themes. It should look like a deliberate, modern developer tool —
 not default egui with different colors.
@@ -125,7 +125,7 @@ Rules:
 Sketch (proportions and alignment are the point, not the exact glyphs):
 
 ```
-┌ UltimateSearch ──────────────────────────────────────────────────────────────
+┌ RipSaw ──────────────────────────────────────────────────────────────
 │  Find   [ needle…                                ]  [Text│Regex│Fuzzy]  Search  Cancel  Open
 │  In     [ C:\Users\…\us_ui_fixture              ]                            Browse
 │         [Case sensitive] [Smart case] [Whole word]   Context − 2 +   Filters (2) ▾
@@ -246,7 +246,7 @@ single hairline between them.
    Browse, selection/Open/double-click/file-header open, theme switching while
    open, resize behavior, streaming/cancel, and CLI auto-start.
 4. Comparison images: include them in your report. Once the look is settled,
-   replace `docs/ultimate-search.png` with a fresh dark-theme result screenshot
+   replace `docs/ripsaw.png` with a fresh dark-theme result screenshot
    (keep the default window size and a `needle` search so the README remains
    representative).
 

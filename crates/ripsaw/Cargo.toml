@@ -1,5 +1,5 @@
 [package]
-name = "ultimate_search"
+name = "ripsaw"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 
 [[bin]]
-name = "UltimateSearch"
+name = "RipSaw"
 path = "src/main.rs"
 
 [features]

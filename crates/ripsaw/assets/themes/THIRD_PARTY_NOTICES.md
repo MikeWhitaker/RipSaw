@@ -1,6 +1,6 @@
 # Bundled third-party themes
 
-UltimateSearch embeds the color-theme JSON files listed below so they are
+RipSaw embeds the color-theme JSON files listed below so they are
 available without downloading anything. All bundled themes are distributed
 under the MIT License, reproduced at the end of this file.
 
@@ -10,7 +10,7 @@ Their content is unchanged except `TokyoNight-Light.json`, whose `type` field
 was corrected from `dark` to `light` to match its upstream `uiTheme: vs`
 contribution; its colors and token colors are otherwise unchanged.
 
-UltimateSearch currently reads only each theme's `colors` map; the bundled
+RipSaw currently reads only each theme's `colors` map; the bundled
 `tokenColors` arrays are retained for future use and are ignored at runtime.
 
 | Project | Bundled files | Extension | Version | Source |

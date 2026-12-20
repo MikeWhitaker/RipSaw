@@ -1,11 +1,11 @@
-# UltimateSearch
+# RipSaw
 
-UltimateSearch is a Windows text-search window with a Sublime-style,
+RipSaw is a Windows text-search window with a Sublime-style,
 grouped result pane, plus a 64-bit Total Commander content plugin named
 `rg_tc`. Both are backed by one Rust search core built on `grep-regex`,
 `grep-searcher`, and `ignore`. No `rg.exe` subprocess is involved.
 
-![UltimateSearch dark-theme result view](docs/ultimate-search.png)
+![RipSaw dark-theme result view](docs/ripsaw.png)
 
 By default the window follows the active Windows light/dark theme. The
 built-in light and dark palettes are always available, and local
@@ -14,17 +14,31 @@ VS Code-compatible themes can be selected from Preferences.
 The examples below use `C:\Data\Repos\UltimateSearch` as the checkout path;
 substitute your own clone path if it differs.
 
+## Upgrading from UltimateSearch
+
+RipSaw was previously named UltimateSearch. A pre-rename `UltimateSearch.ini`
+next to the exe is still read when `RipSaw.ini` is missing. The old
+`UltimateSearch.history.ini` and `UltimateSearch.appearance.ini` files are also
+still read, both next to the exe and under `%LOCALAPPDATA%\UltimateSearch\`.
+Local themes in `%LOCALAPPDATA%\UltimateSearch\themes\` are still discovered.
+New settings are written under the RipSaw names, and a RipSaw file takes
+precedence when both exist; the old files are left untouched.
+
+Update Total Commander toolbar buttons and user commands that point at
+`UltimateSearch.exe` to point at `RipSaw.exe` instead. The `rg_tc` content
+plugin keeps its name.
+
 ## Repository layout
 
 | Path | Purpose |
 |---|---|
 | `crates/rg_search_core` | Shared search engine: ripgrep-based matching, context blocks, include/exclude filters, fuzzy matching, UTF-8/UTF-16 BOM handling, thread-safe per-file cache, and one-level folder listings for Browse mode |
 | `crates/rg_tc` | `rg_tc.wdx64` Total Commander content plugin |
-| `crates/ultimate_search` | `UltimateSearch.exe` egui/eframe desktop UI |
+| `crates/ripsaw` | `RipSaw.exe` egui/eframe desktop UI |
 | `scripts/build-dist.ps1` | Release build and `dist` packaging |
 | `scripts/publish-release.ps1` | Version bump, build, git push, tag, and GitHub release publishing |
 | `scripts/test_wdx.py` | Out-of-process WDX ABI checks using Python `ctypes` |
-| `samples/` | Sample `rg_tc.ini`, `UltimateSearch.ini`, and a Total Commander user-command snippet |
+| `samples/` | Sample `rg_tc.ini`, `RipSaw.ini`, and a Total Commander user-command snippet |
 | `dist/` | Generated deliverables (ignored by Git) |
 
 ## Build
@@ -52,12 +66,12 @@ Generated deliverables:
 |---|---|
 | `dist\rg_tc.wdx64` | 64-bit Total Commander content plugin |
 | `dist\rg_tc.ini` | Pattern sidecar read by the plugin (must stay next to the DLL) |
-| `dist\UltimateSearch.exe` | Standalone search window |
-| `dist\UltimateSearch.ini` | Optional editor command configuration |
+| `dist\RipSaw.exe` | Standalone search window |
+| `dist\RipSaw.ini` | Optional editor command configuration |
 | `dist\THIRD-PARTY-NOTICES.md` | Sources and MIT license texts for the bundled themes |
 
 The build script does not overwrite an existing `dist\*.ini` during later
-builds, so local edits are preserved. Close `UltimateSearch.exe` before
+builds, so local edits are preserved. Close `RipSaw.exe` before
 rerunning the packaging script, and unload the content plugin (or close
 Total Commander) if it has `rg_tc.wdx64` loaded; Windows locks running
 executables and loaded DLLs.
@@ -78,7 +92,7 @@ The script:
 - reads the workspace version from `Cargo.toml` and uses the tag
   `v<version>`;
 - requires the `main` branch with no staged changes and no uncommitted changes
-  other than the unrelated `docs/ultimate-search.png` (tracked) and `icon.png`
+  other than the unrelated `docs/ripsaw.png` (tracked) and `icon.png`
   (untracked) files;
 - with `-Bump patch|minor|major`, updates the version, builds the
   distribution, commits `Cargo.toml` and `Cargo.lock` as
@@ -86,7 +100,7 @@ The script:
 - runs `cargo test --workspace` unless `-SkipTests` is passed, then runs
   `scripts\build-dist.ps1` and verifies the executable version;
 - pushes `main`, creates and pushes the annotated version tag, and creates or
-  updates the GitHub release with `UltimateSearch.exe`, `rg_tc.wdx64`, the
+  updates the GitHub release with `RipSaw.exe`, `rg_tc.wdx64`, the
   INI files, `THIRD-PARTY-NOTICES.md`, `README.md`, and `LICENSE`;
 - reads a token from `GITHUB_TOKEN`, `GH_TOKEN`, or Git Credential Manager
   (`git credential fill`). `gh` is not required;
@@ -126,12 +140,12 @@ Ghisler) was the reference used for the ABI. The SDK help file itself is not
 redistributed in this repository; keep the SDK file from the Total Commander
 plugin SDK locally if you want to consult it.
 
-## Launching UltimateSearch from Total Commander
+## Launching RipSaw from Total Commander
 
 The app accepts an optional folder and an optional search text:
 
 ```text
-UltimateSearch.exe "<folder>" ["<search text>"]
+RipSaw.exe "<folder>" ["<search text>"]
 ```
 
 If a search text is supplied, the search starts automatically.
@@ -142,7 +156,7 @@ If a search text is supplied, the search starts automatically.
 2. Click **Add...**
 3. **Command:**
 
-   `C:\Data\Repos\UltimateSearch\dist\UltimateSearch.exe`
+   `C:\Data\Repos\UltimateSearch\dist\RipSaw.exe`
 
 4. **Parameters:**
 
@@ -155,34 +169,34 @@ If a search text is supplied, the search starts automatically.
    `"%P:~0,-1" "TODO"`
 
 5. Leave **Start path** empty and give the button a tooltip such as
-   `UltimateSearch`.
+   `RipSaw`.
 6. Click **OK**.
 
 The older `"%P."` alternative also works because the app canonicalizes the
 folder path (the dot resolves back to the current folder).
 
-### Remap Alt+F7 to UltimateSearch
+### Remap Alt+F7 to RipSaw
 
 The app is not a `cm_` command, so create a user command first. Add this
 section to `%APPDATA%\GHISLER\usercmd.ini` while Total Commander is closed
-(the same section is in `samples\usercmd-ultimate-search.ini`):
+(the same section is in `samples\usercmd-ripsaw.ini`):
 
 ```ini
-[em_UltimateSearch]
-button=C:\Data\Repos\UltimateSearch\dist\UltimateSearch.exe
-cmd=C:\Data\Repos\UltimateSearch\dist\UltimateSearch.exe
+[em_RipSaw]
+button=C:\Data\Repos\UltimateSearch\dist\RipSaw.exe
+cmd=C:\Data\Repos\UltimateSearch\dist\RipSaw.exe
 param="%P:~0,-1"
 ```
 
 Then open **Configuration -> Options -> Misc -> Redefine hotkeys**, choose
-**Alt+F7**, select `em_UltimateSearch`, and click the checkmark. Alternatively
+**Alt+F7**, select `em_RipSaw`, and click the checkmark. Alternatively
 use the dialog itself: choose the magnifying glass, open the `usercmd.ini`
 page, click **New...**, and fill in the same command, program, and parameters.
 
 This reassigns TC's built-in Find Files shortcut. Keep the original shortcut
 on another key if you still want the native dialog.
 
-## Using UltimateSearch
+## Using RipSaw
 
 - **Search modes:** literal text (default), regex, or fuzzy content matching.
   Regex and fuzzy content are mutually exclusive. Fuzzy content matches query
@@ -309,8 +323,8 @@ See [docs/browse-mode.md](docs/browse-mode.md) for the full interaction rules.
 ### Themes
 
 **System (follow Windows)** is the default appearance and keeps tracking the
-Windows light/dark setting. **UltimateSearch Light** and **UltimateSearch
-Dark** use the built-in palettes. Popular VS Code themes are preinstalled in
+Windows light/dark setting. **RipSaw Light** and **RipSaw Dark** use the
+built-in palettes. Popular VS Code themes are preinstalled in
 the executable and appear in the picker automatically:
 
 - **One Dark Pro**, **Dracula**, **Nord**
@@ -321,14 +335,14 @@ the executable and appear in the picker automatically:
 
 The bundled themes are MIT-licensed; their upstream sources, versions, and
 license texts are in
-`crates\ultimate_search\assets\themes\THIRD_PARTY_NOTICES.md`. The packaging
+`crates\ripsaw\assets\themes\THIRD_PARTY_NOTICES.md`. The packaging
 script copies that file to `dist\THIRD-PARTY-NOTICES.md`.
 
 To install an additional VS Code theme, copy its color-theme `.json` file
 into either:
 
-1. `themes\` next to `UltimateSearch.exe`, or
-2. `%LOCALAPPDATA%\UltimateSearch\themes\`.
+1. `themes\` next to `RipSaw.exe`, or
+2. `%LOCALAPPDATA%\RipSaw\themes\`.
 
 A local file with the same name as a bundled theme overrides the bundled
 copy. The copy next to the exe wins when the same file name exists in both
@@ -354,8 +368,8 @@ name stem if `name` is missing) and marks the theme as Dark or Light. The
 choice applies immediately. **Reload themes** rescans both folders in case
 you added or removed files; restarting is not required.
 
-The selection is persisted in `UltimateSearch.appearance.ini` next to the exe,
-using `%LOCALAPPDATA%\UltimateSearch\` when the exe folder is not writable.
+The selection is persisted in `RipSaw.appearance.ini` next to the exe,
+using `%LOCALAPPDATA%\RipSaw\` when the exe folder is not writable.
 The file is a small UTF-8 INI:
 
 ```ini
@@ -406,7 +420,7 @@ value would make text unreadable or have too little contrast, that field falls
 back to the built-in palette instead of producing an unusable result.
 
 Invalid JSON/JSONC files are skipped during discovery. A missing or corrupt
-`UltimateSearch.appearance.ini` falls back to **System (follow Windows)**.
+`RipSaw.appearance.ini` falls back to **System (follow Windows)**.
 If the selected theme file is removed or becomes invalid, the app also falls
 back to System without showing a blocking error. Explicit Light/Dark or file
 themes are not overwritten when Windows changes its theme; System continues
@@ -447,15 +461,15 @@ selecting text, blurring the field, or changing the value hides it.
   moves reused entries to the front (case-sensitively for Find, case-
   insensitively for paths and globs).
 - History is stored locally as a human-readable UTF-8 file named
-  `UltimateSearch.history.ini` next to `UltimateSearch.exe`. If that folder is
+  `RipSaw.history.ini` next to `RipSaw.exe`. If that folder is
   not writable, the app uses
-  `%LOCALAPPDATA%\UltimateSearch\UltimateSearch.history.ini` instead. The file
+  `%LOCALAPPDATA%\RipSaw\RipSaw.history.ini` instead. The file
   is written atomically, values are escaped so special characters and Unicode
   round-trip, and a missing or corrupt file is ignored.
 
 ### Editor command
 
-`UltimateSearch.ini` next to the exe configures the command used by **Open**
+`RipSaw.ini` next to the exe configures the command used by **Open**
 and double-click. Placeholders are `{path}`, `{line}`, and `{col}`:
 
 ```ini
@@ -548,15 +562,16 @@ python .\scripts\test_wdx.py
 
 Current verification:
 
-- **120 Rust tests pass**: 41 core tests (context grouping, regex/literal/fuzzy,
+- **128 Rust tests pass**: 41 core tests (context grouping, regex/literal/fuzzy,
   filters, UTF-16, binary classification/filtering, cache, first-match-only,
   plus immediate one-level Browse listings, folder-preserving globs,
   file-name/hidden/gitignore/binary filtering, and invalid-filter/root
-  validation), 6 plugin tests, and 73 app tests (including inline-completion
+  validation), 6 plugin tests, and 81 app tests (including inline-completion
   candidate generation, glob
   segment preservation, ranking/caps, history escaping and round-trip,
   temp-dir path resolution, directory completion, live extension/noise
-  context, Tab/Shift+Tab/Esc/Enter and caret interaction in the text-field
+  context, legacy settings/history/appearance/theme fallbacks,
+  Tab/Shift+Tab/Esc/Enter and caret interaction in the text-field
   widget, launching a `.cmd` editor through the placeholder template, hex
   color parsing, JSONC comments/trailing commas, VS Code key mapping and
   partial-theme derivation, theme discovery precedence and persistence,

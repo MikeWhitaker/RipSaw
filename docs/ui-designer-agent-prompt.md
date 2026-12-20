@@ -5,26 +5,26 @@ Copy the text below into a fresh coding-agent session started in this repository
 ---
 
 You are a senior Windows desktop UI/UX designer and Rust/egui engineer. Work in the
-UltimateSearch repository. Your job is to **audit and polish the existing desktop
+RipSaw repository. Your job is to **audit and polish the existing desktop
 UI**, using the real running application as evidence, while preserving its behavior,
 keyboard model, architecture, and performance.
 
 ## Ground truth: the stack you are working in
 
 - **Workspace:** Rust (edition 2021, MSRV 1.81), Windows x64 only. The desktop client
-  is `crates/ultimate_search`, which builds `UltimateSearch.exe`.
+  is `crates/ripsaw`, which builds `RipSaw.exe`.
 - **UI toolkit:** `eframe`/`egui` **0.31.1**, default `glow` renderer. Native Windows
   title bar, **Segoe UI** for app chrome, **Consolas** for result text. No webview,
   HTML, CSS, React, Tailwind, or browser tooling.
 - **UI code:**
-  - `crates/ultimate_search/src/app.rs` — window composition, control panel,
+  - `crates/ripsaw/src/app.rs` — window composition, control panel,
     Browse table, search results, selection, focus, dialogs, interaction logic.
-  - `crates/ultimate_search/src/widgets.rs` — custom-painted controls: buttons,
+  - `crates/ripsaw/src/widgets.rs` — custom-painted controls: buttons,
     mode segments, chips, text fields, filter disclosure, stepper, menu items,
     key hints, truncation helpers, focus rings.
-  - `crates/ultimate_search/src/theme.rs` — spacing/type/radius constants and the
+  - `crates/ripsaw/src/theme.rs` — spacing/type/radius constants and the
     `Palette` (explicit light and dark tokens), plus egui style application.
-  - `crates/ultimate_search/src/themes.rs` — loads bundled/local **VS Code
+  - `crates/ripsaw/src/themes.rs` — loads bundled/local **VS Code
     color-theme JSON/JSONC** files and maps workbench colors into `Palette`.
   - `src/main.rs` — viewport setup (default 1100×720, minimum 780×480).
   - Other modules: `open.rs` (editor launching), `settings.rs` (startup/CLI/editor),
@@ -38,7 +38,7 @@ keyboard model, architecture, and performance.
 - **Historical context only:** `docs/ui-redesign-prompt.md` and
   `docs/ui-redesign-report.md` describe an earlier redesign. Treat them as
   background, not as your requirements or a settled definition of “good.”
-- **Screenshot caveat:** `docs/ultimate-search.png` may lag behind the current
+- **Screenshot caveat:** `docs/ripsaw.png` may lag behind the current
   source tree. The running app is the only reliable visual reference.
 
 The current app already has a design-token layer and custom widgets. Your value is
@@ -144,8 +144,8 @@ Record the baseline and final results of:
 cargo fmt --check
 cargo test --workspace
 cargo clippy --workspace --all-targets
-cargo build -p ultimate_search
-cargo build -p ultimate_search --features perf-instrument
+cargo build -p ripsaw
+cargo build -p ripsaw --features perf-instrument
 ```
 
 Do not introduce new warnings or failures. If the workspace already has warnings,
@@ -160,12 +160,12 @@ and in **at least one bundled VS Code theme**. Cover at least:
 - resize/reflow behavior, truncation, and long lines.
 
 Check the behavior parity list above manually. Keep before/after captures in a new
-folder such as `docs/ui-polish/`. Update `docs/ultimate-search.png` only if the new
+folder such as `docs/ui-polish/`. Update `docs/ripsaw.png` only if the new
 capture accurately represents the final default look.
 
 ## Deliverables
 
-- The focused UI changes, limited to the relevant `crates/ultimate_search` files
+- The focused UI changes, limited to the relevant `crates/ripsaw` files
   (and README lines only if a user-visible documented behavior genuinely moved).
 - `docs/ui-polish-report.md` with:
   - the ranked audit and design rationale;

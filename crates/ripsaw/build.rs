@@ -6,9 +6,9 @@ fn main() {
 
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/icon.ico");
-    res.set("ProductName", "UltimateSearch");
-    res.set("FileDescription", "UltimateSearch");
-    res.set("OriginalFilename", "UltimateSearch.exe");
+    res.set("ProductName", "RipSaw");
+    res.set("FileDescription", "RipSaw");
+    res.set("OriginalFilename", "RipSaw.exe");
     res.compile()
         .expect("failed to compile Windows resources (is the Windows SDK installed?)");
 }

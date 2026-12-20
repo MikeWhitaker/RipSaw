@@ -1,4 +1,4 @@
-//! Shared ripgrep-based search core for UltimateSearch and the rg_tc WDX plugin.
+//! Shared ripgrep-based search core for RipSaw and the rg_tc WDX plugin.
 
 pub mod binary;
 pub mod browse;

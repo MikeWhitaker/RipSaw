@@ -224,7 +224,7 @@ function Get-ReleaseNotes {
         $_.Trim() -ne '' -and $_ -notmatch '^- Bump version to '
     })
     if ($commits.Count -eq 0) {
-        return "UltimateSearch $Tag`n`n" + $assetSection
+        return "RipSaw $Tag`n`n" + $assetSection
     }
     return "## Changes`n`n" + ($commits -join "`n") + "`n`n" + $assetSection
 }
@@ -317,11 +317,11 @@ try {
     Write-Host "Target version:  $targetVersion ($tag)"
 
     $assets = @(
-        [pscustomobject]@{ Name = 'UltimateSearch.exe'; Path = (Join-Path $root 'dist\UltimateSearch.exe'); Description = 'Standalone Windows application' },
+        [pscustomobject]@{ Name = 'RipSaw.exe'; Path = (Join-Path $root 'dist\RipSaw.exe'); Description = 'Standalone Windows application' },
         [pscustomobject]@{ Name = 'rg_tc.wdx64'; Path = (Join-Path $root 'dist\rg_tc.wdx64'); Description = '64-bit Total Commander content plugin' },
         [pscustomobject]@{ Name = 'rg_tc.ini'; Path = (Join-Path $root 'dist\rg_tc.ini'); Description = 'Plugin pattern sidecar' },
-        [pscustomobject]@{ Name = 'UltimateSearch.ini'; Path = (Join-Path $root 'dist\UltimateSearch.ini'); Description = 'Optional editor command configuration' },
-        [pscustomobject]@{ Name = 'usercmd-ultimate-search.ini'; Path = (Join-Path $root 'dist\usercmd-ultimate-search.ini'); Description = 'Sample Total Commander user command' },
+        [pscustomobject]@{ Name = 'RipSaw.ini'; Path = (Join-Path $root 'dist\RipSaw.ini'); Description = 'Optional editor command configuration' },
+        [pscustomobject]@{ Name = 'usercmd-ripsaw.ini'; Path = (Join-Path $root 'dist\usercmd-ripsaw.ini'); Description = 'Sample Total Commander user command' },
         [pscustomobject]@{ Name = 'THIRD-PARTY-NOTICES.md'; Path = (Join-Path $root 'dist\THIRD-PARTY-NOTICES.md'); Description = 'Bundled theme sources and license texts' },
         [pscustomobject]@{ Name = 'README.md'; Path = (Join-Path $root 'README.md'); Description = 'Project readme' },
         [pscustomobject]@{ Name = 'LICENSE'; Path = (Join-Path $root 'LICENSE'); Description = 'Project license' }
@@ -336,7 +336,7 @@ try {
     if ($staged.Count -gt 0) {
         throw "Staged changes are present. Commit or unstage them before publishing:`n$($staged -join "`n")"
     }
-    $allowedDirty = @('docs/ultimate-search.png', 'icon.png')
+    $allowedDirty = @('docs/ripsaw.png', 'icon.png')
     $blocking = @()
     foreach ($entry in @(Get-StatusEntries)) {
         if ($allowedDirty -contains $entry.Path) {
@@ -422,7 +422,7 @@ try {
             throw "Missing expected artifact: $($asset.Path)"
         }
     }
-    $builtVersion = (Get-Item (Join-Path $root 'dist\UltimateSearch.exe')).VersionInfo.ProductVersion
+    $builtVersion = (Get-Item (Join-Path $root 'dist\RipSaw.exe')).VersionInfo.ProductVersion
     if ($builtVersion -ne $targetVersion) {
         throw "Built executable version is '$builtVersion', expected '$targetVersion'."
     }
@@ -459,7 +459,7 @@ try {
         throw "Local tag $tag points to $localTagCommit, not HEAD ($headCommit)."
     }
     if (-not $localTagCommit) {
-        Invoke-External git @('tag', '-a', $tag, '-m', "UltimateSearch $tag")
+        Invoke-External git @('tag', '-a', $tag, '-m', "RipSaw $tag")
     }
     Invoke-External git @('push', 'origin', 'main')
     if (-not $remoteTagCommit) {
@@ -473,7 +473,7 @@ try {
         Authorization = "Bearer $token"
         Accept = 'application/vnd.github+json'
         'X-GitHub-Api-Version' = '2022-11-28'
-        'User-Agent' = 'UltimateSearch-release-script'
+        'User-Agent' = 'RipSaw-release-script'
     }
     $releaseUri = "https://api.github.com/repos/$repo/releases/tags/$tag"
     $release = $null
@@ -490,7 +490,7 @@ try {
     }
 
     $payload = @{
-        name = "UltimateSearch $tag"
+        name = "RipSaw $tag"
         body = $releaseNotes
         draft = $false
         prerelease = $false

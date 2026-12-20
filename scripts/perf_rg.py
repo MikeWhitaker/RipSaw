@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Stock ripgrep reference timings (dev-only, external baseline).
 
-riprgrep is never a runtime dependency of UltimateSearch; these numbers are a
+riprgrep is never a runtime dependency of RipSaw; these numbers are a
 reference baseline only. The file-list (`-l`) and file-count (`--count-matches`)
 semantics differ from the engine, so they are labelled accordingly.
 

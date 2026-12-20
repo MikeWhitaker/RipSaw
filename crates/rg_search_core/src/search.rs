@@ -759,7 +759,7 @@ impl SearchPlan {
                                             }
                                         }
                                     })
-                                    .expect("failed to spawn UltimateSearch search worker");
+                                    .expect("failed to spawn RipSaw search worker");
                                 spawned_workers += 1;
                             }
                             if !queue.push(SearchTask {
@@ -859,7 +859,7 @@ fn default_search_workers() -> usize {
     // Dev-only benchmark override; the normal release build has no environment
     // lookup on the search path.
     #[cfg(feature = "perf-counters")]
-    if let Some(value) = std::env::var_os("ULTIMATESEARCH_SEARCH_THREADS") {
+    if let Some(value) = std::env::var_os("RIPSAW_SEARCH_THREADS") {
         if let Some(workers) = value.to_str().and_then(|value| value.parse::<usize>().ok()) {
             return workers;
         }

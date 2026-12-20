@@ -33,7 +33,7 @@ fn main() -> Result<(), eframe::Error> {
         .expect("bundled app icon is not a valid PNG");
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("UltimateSearch")
+            .with_title("RipSaw")
             .with_inner_size([1100.0, 720.0])
             .with_min_inner_size([780.0, 480.0])
             .with_icon(icon),
@@ -42,9 +42,9 @@ fn main() -> Result<(), eframe::Error> {
     #[cfg(feature = "perf-instrument")]
     perf::log("before_run_native", "");
     let result = eframe::run_native(
-        "UltimateSearch",
+        "RipSaw",
         options,
-        Box::new(move |cc| Ok(Box::new(app::UltimateSearchApp::new(cc, startup)))),
+        Box::new(move |cc| Ok(Box::new(app::RipSawApp::new(cc, startup)))),
     );
     #[cfg(feature = "perf-instrument")]
     perf::log("run_native_returned", "");

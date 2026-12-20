@@ -1,7 +1,7 @@
 //! VS Code-compatible color themes.
 //!
 //! Theme discovery only looks in two local folders (next to the executable and
-//! under `%LOCALAPPDATA%\UltimateSearch\themes`). Theme files are parsed once
+//! under `%LOCALAPPDATA%\RipSaw\themes`). Theme files are parsed once
 //! when the catalog is built or refreshed, never per frame. The workbench
 //! `colors` map is translated into the app's single [`Palette`] source of
 //! truth; `tokenColors` is intentionally ignored for now.
@@ -21,10 +21,13 @@ use crate::storage;
 use crate::theme::Palette;
 
 /// Human-readable UTF-8 file that remembers the selected appearance.
-pub const APPEARANCE_FILE_NAME: &str = "UltimateSearch.appearance.ini";
+pub const APPEARANCE_FILE_NAME: &str = "RipSaw.appearance.ini";
+/// Pre-rename appearance file, read when no RipSaw file exists yet.
+const LEGACY_APPEARANCE_FILE_NAME: &str = "UltimateSearch.appearance.ini";
 
 const THEMES_DIR_NAME: &str = "themes";
-const LOCAL_APP_DIR_NAME: &str = "UltimateSearch";
+const LOCAL_APP_DIR_NAME: &str = storage::APP_DIR_NAME;
+const LEGACY_LOCAL_APP_DIR_NAME: &str = storage::LEGACY_APP_DIR_NAME;
 
 /// Popular themes embedded in the executable so they are available without a
 /// download. Local files with the same file name override these entries.
@@ -283,7 +286,7 @@ impl ThemeSelection {
 
     fn file_contents(&self) -> String {
         format!(
-            "# UltimateSearch appearance (UTF-8)\n[Appearance]\nTheme={}\n",
+            "# RipSaw appearance (UTF-8)\n[Appearance]\nTheme={}\n",
             self.token()
         )
     }
@@ -295,6 +298,18 @@ impl ThemeSelection {
             .ok()
             .and_then(|text| Self::from_file_contents(&text))
             .unwrap_or(Self::System)
+    }
+
+    /// Load the current selection file, or the pre-rename file when the current
+    /// one does not exist. A present but corrupt current file resolves to
+    /// `System` instead of falling back to stale settings.
+    fn load_with_fallback(primary: Option<&Path>, legacy: Option<&Path>) -> Self {
+        if let Some(path) = primary {
+            if fs::metadata(path).is_ok() {
+                return Self::load(path);
+            }
+        }
+        legacy.map(Self::load).unwrap_or(Self::System)
     }
 
     /// Persist atomically, ignoring all I/O errors.
@@ -331,11 +346,11 @@ pub fn theme_choices(themes: &[ThemeFile]) -> Vec<ThemeChoice> {
         },
         ThemeChoice {
             selection: ThemeSelection::Light,
-            label: "UltimateSearch Light (Light)".to_owned(),
+            label: "RipSaw Light (Light)".to_owned(),
         },
         ThemeChoice {
             selection: ThemeSelection::Dark,
-            label: "UltimateSearch Dark (Dark)".to_owned(),
+            label: "RipSaw Dark (Dark)".to_owned(),
         },
     ];
     choices.extend(themes.iter().map(|theme| ThemeChoice {
@@ -372,7 +387,28 @@ pub fn default_appearance_path() -> Option<PathBuf> {
     storage::default_state_path(APPEARANCE_FILE_NAME)
 }
 
-/// The two theme folders in precedence order.
+/// Load the selected appearance, falling back to the pre-rename file when the
+/// RipSaw file is not present.
+pub fn load_default_selection() -> ThemeSelection {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let primary = storage::resolve_state_path(
+        APPEARANCE_FILE_NAME,
+        exe_dir.as_deref(),
+        local_app_data.as_deref(),
+    );
+    let legacy = storage::resolve_legacy_state_path(
+        LEGACY_APPEARANCE_FILE_NAME,
+        exe_dir.as_deref(),
+        local_app_data.as_deref(),
+    );
+    ThemeSelection::load_with_fallback(primary.as_deref(), legacy.as_deref())
+}
+
+/// Theme folders in precedence order. The legacy per-user folder is included
+/// only when it exists, so existing local themes survive the rename.
 fn theme_folders(exe_dir: Option<&Path>, local_app_data: Option<&Path>) -> Vec<PathBuf> {
     let mut folders = Vec::new();
     if let Some(exe_dir) = exe_dir {
@@ -384,6 +420,12 @@ fn theme_folders(exe_dir: Option<&Path>, local_app_data: Option<&Path>) -> Vec<P
                 .join(LOCAL_APP_DIR_NAME)
                 .join(THEMES_DIR_NAME),
         );
+        let legacy = local_app_data
+            .join(LEGACY_LOCAL_APP_DIR_NAME)
+            .join(THEMES_DIR_NAME);
+        if legacy.is_dir() {
+            folders.push(legacy);
+        }
     }
     folders
 }
@@ -1511,7 +1553,7 @@ mod tests {
         let exe = tempfile::tempdir().unwrap();
         let local = tempfile::tempdir().unwrap();
         let exe_themes = exe.path().join("themes");
-        let local_themes = local.path().join("UltimateSearch").join("themes");
+        let local_themes = local.path().join("RipSaw").join("themes");
         fs::create_dir_all(&exe_themes).unwrap();
         fs::create_dir_all(&local_themes).unwrap();
 
@@ -1562,7 +1604,7 @@ mod tests {
 
         let missing = discover_themes(&[
             exe.path().join("absent"),
-            local.path().join("UltimateSearch").join("absent"),
+            local.path().join("RipSaw").join("absent"),
         ]);
         assert!(missing.is_empty());
     }
@@ -1740,10 +1782,7 @@ mod tests {
                 .unwrap();
         assert_eq!(
             resolved,
-            local
-                .path()
-                .join("UltimateSearch")
-                .join(APPEARANCE_FILE_NAME)
+            local.path().join("RipSaw").join(APPEARANCE_FILE_NAME)
         );
         assert!(
             storage::resolve_state_path(APPEARANCE_FILE_NAME, Some(&not_a_dir), None).is_none()
@@ -1753,6 +1792,60 @@ mod tests {
         // Saving through the fallback path creates the directory and round-trips.
         ThemeSelection::Dark.save(&resolved);
         assert_eq!(ThemeSelection::load(&resolved), ThemeSelection::Dark);
+    }
+
+    #[test]
+    fn appearance_loads_the_legacy_file_until_a_ripsaw_file_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().join(APPEARANCE_FILE_NAME);
+        let legacy = dir.path().join(LEGACY_APPEARANCE_FILE_NAME);
+        ThemeSelection::Dark.save(&legacy);
+
+        assert_eq!(
+            ThemeSelection::load_with_fallback(Some(&primary), Some(&legacy)),
+            ThemeSelection::Dark
+        );
+
+        ThemeSelection::Light.save(&primary);
+        assert_eq!(
+            ThemeSelection::load_with_fallback(Some(&primary), Some(&legacy)),
+            ThemeSelection::Light
+        );
+
+        fs::write(&primary, "garbage\n[Appearance]\nTheme=NotATheme\n").unwrap();
+        assert_eq!(
+            ThemeSelection::load_with_fallback(Some(&primary), Some(&legacy)),
+            ThemeSelection::System
+        );
+    }
+
+    #[test]
+    fn legacy_local_theme_folder_is_still_discovered() {
+        let exe = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let legacy_themes = local.path().join("UltimateSearch").join("themes");
+        fs::create_dir_all(&legacy_themes).unwrap();
+        fs::write(
+            legacy_themes.join("LegacyOnly.json"),
+            r#"{"name":"Legacy Only","type":"light","colors":{}}"#,
+        )
+        .unwrap();
+
+        let folders = theme_folders(Some(exe.path()), Some(local.path()));
+        assert_eq!(
+            folders,
+            vec![
+                exe.path().join("themes"),
+                local.path().join("RipSaw").join("themes"),
+                legacy_themes,
+            ]
+        );
+        let themes = discover_themes(&folders);
+        let legacy = themes
+            .iter()
+            .find(|theme| theme.file_name == "LegacyOnly.json")
+            .unwrap();
+        assert_eq!(legacy.display_name, "Legacy Only");
     }
 
     #[test]
@@ -1794,10 +1887,10 @@ mod tests {
             .any(|choice| choice.label == "System (follow Windows)"));
         assert!(choices
             .iter()
-            .any(|choice| choice.label == "UltimateSearch Light (Light)"));
+            .any(|choice| choice.label == "RipSaw Light (Light)"));
         assert!(choices
             .iter()
-            .any(|choice| choice.label == "UltimateSearch Dark (Dark)"));
+            .any(|choice| choice.label == "RipSaw Dark (Dark)"));
         assert!(choices.iter().any(|choice| choice.label == "One (Light)"));
 
         assert_eq!(

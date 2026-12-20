@@ -1,4 +1,4 @@
-# UltimateSearch performance analysis
+# RipSaw performance analysis
 
 Date: 2026-12-19  
 Repository: `C:\Data\Repos\UltimateSearch`  
@@ -18,7 +18,7 @@ behavior was changed and no optimization was implemented.
 
 ## Executive summary
 
-UltimateSearch's search engine is **fast per file and slow per tree**. On the
+RipSaw's search engine is **fast per file and slow per tree**. On the
 103.5 MiB (108,542,230 bytes) / 10,500-file main corpus, a cold-cache literal search completed in
 **356.3 ± 10.3 ms** (five fresh processes), and the stock release ripgrep
 reference completed the same single-threaded search in **353.1 ± 12.2 ms**.
@@ -100,7 +100,7 @@ the steady-state matrix and are consistent with real-time antivirus scanning.
 | Host antivirus | Microsoft Defender real-time protection enabled |
 
 `rg.exe` was used only as an external reference baseline; no runtime path in
-UltimateSearch invokes it.
+RipSaw invokes it.
 
 ### Build and instrumentation model
 
@@ -109,7 +109,7 @@ analysis is dev-only and feature-gated:
 
 - `crates/rg_search_core` feature `perf-counters`: cache hit/miss/insert/clear
   counters and a bytes-scanned counter.
-- `crates/ultimate_search` feature `perf-instrument`: JSONL event logging,
+- `crates/ripsaw` feature `perf-instrument`: JSONL event logging,
   env-driven auto-cancel and auto-exit, and frame timing. The feature is off by
   default; the normal release build contains none of the hooks.
 - `crates/rg_search_core/examples/perf_bench.rs`: core harness.
@@ -190,9 +190,9 @@ python .\scripts\perf_wdx.py `
   --corpus $corpus `
   --out (Join-Path $env:TEMP "us_perf_wdx")
 
-cargo build --release -p ultimate_search --features perf-instrument
+cargo build --release -p ripsaw --features perf-instrument
 python .\scripts\perf_ui.py `
-  --exe .\target\release\UltimateSearch.exe `
+  --exe .\target\release\RipSaw.exe `
   --corpus $corpus `
   --out (Join-Path $env:TEMP "us_perf_ui")
 
@@ -604,7 +604,7 @@ Measured consequences:
   in normal use, but a single very long matching line is still stored in full
   (see the output/truncation note below).
 
-### `ultimate_search/src/app.rs`: UI streaming is responsive; memory is not bounded by result size
+### `ripsaw/src/app.rs`: UI streaming is responsive; memory is not bounded by result size
 
 The worker sends `SearchMessage::File` for each matching file over an unbounded
 `mpsc::channel` (`app.rs:383-408`). `poll_search` drains at most

@@ -3,7 +3,7 @@ resolver = "2"
 members = [
     "crates/rg_search_core",
     "crates/rg_tc",
-    "crates/ultimate_search",
+    "crates/ripsaw",
 ]
 
 [workspace.package]
@@ -11,7 +11,7 @@ version = "0.2.3"
 edition = "2021"
 rust-version = "1.81"
 license = "MIT"
-repository = "https://github.com/MikeWhitaker/UltimateSearch"
+repository = "https://github.com/MikeWhitaker/RipSaw"
 
 [workspace.dependencies]
 grep-regex = "0.1.15"

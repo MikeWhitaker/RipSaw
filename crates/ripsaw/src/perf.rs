@@ -1,7 +1,7 @@
 //! Dev-only performance instrumentation, compiled only with the
 //! `perf-instrument` feature. Production builds do not include this module.
 //!
-//! Enabled by setting `ULTIMATESEARCH_PERF_LOG` to a file path. Events are
+//! Enabled by setting `RIPSAW_PERF_LOG` to a file path. Events are
 //! emitted as JSON Lines with an epoch timestamp (`t_ms`) and milliseconds since
 //! `init()` (`elapsed_ms`).
 
@@ -19,7 +19,7 @@ static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
 
 pub fn init() {
     let started = Instant::now();
-    let Ok(path) = std::env::var("ULTIMATESEARCH_PERF_LOG") else {
+    let Ok(path) = std::env::var("RIPSAW_PERF_LOG") else {
         return;
     };
     let Ok(file) = OpenOptions::new().create(true).append(true).open(path) else {

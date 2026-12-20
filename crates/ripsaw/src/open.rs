@@ -88,9 +88,7 @@ pub fn open_with_default(path: &Path) -> Result<String, String> {
 
 fn spawn_command(program: &str, args: &[String]) -> Result<(), String> {
     let resolved = resolve_program(program).ok_or_else(|| {
-        format!(
-            "Editor program `{program}` was not found. Set [Editor] Command in UltimateSearch.ini."
-        )
+        format!("Editor program `{program}` was not found. Set [Editor] Command in RipSaw.ini.")
     })?;
     let is_batch = resolved
         .extension()

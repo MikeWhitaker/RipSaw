@@ -2,7 +2,7 @@
 //!
 //! Small per-user state files (suggestion history, appearance selection) are
 //! written next to the executable when that folder is writable, with
-//! `%LOCALAPPDATA%\UltimateSearch\` as the fallback. All writes are atomic and
+//! `%LOCALAPPDATA%\RipSaw\` as the fallback. All writes are atomic and
 //! all I/O errors are deliberately ignored so a read-only install or a
 //! missing profile folder never breaks the app.
 
@@ -11,12 +11,36 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// Folder used under `%LOCALAPPDATA%` for per-user state.
+pub const APP_DIR_NAME: &str = "RipSaw";
+/// Folder used by versions before the RipSaw rename. Read-only fallback.
+pub const LEGACY_APP_DIR_NAME: &str = "UltimateSearch";
+
 /// Resolve where a state file should live.
 ///
 /// The directory containing the executable is preferred when a probe file can
-/// be created there. Otherwise `%LOCALAPPDATA%\UltimateSearch` is used. Both
+/// be created there. Otherwise `%LOCALAPPDATA%\RipSaw` is used. Both
 /// paths are injected so tests never touch the real environment.
 pub fn resolve_state_path(
+    file_name: &str,
+    exe_dir: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_state_path_in(APP_DIR_NAME, file_name, exe_dir, local_app_data)
+}
+
+/// Resolve the pre-rename location of a state file, so existing history,
+/// appearance, and theme files can be read when no RipSaw file exists yet.
+pub fn resolve_legacy_state_path(
+    file_name: &str,
+    exe_dir: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Option<PathBuf> {
+    resolve_state_path_in(LEGACY_APP_DIR_NAME, file_name, exe_dir, local_app_data)
+}
+
+fn resolve_state_path_in(
+    app_dir_name: &str,
     file_name: &str,
     exe_dir: Option<&Path>,
     local_app_data: Option<&Path>,
@@ -26,7 +50,7 @@ pub fn resolve_state_path(
             return Some(dir.join(file_name));
         }
     }
-    local_app_data.map(|base| base.join("UltimateSearch").join(file_name))
+    local_app_data.map(|base| base.join(app_dir_name).join(file_name))
 }
 
 /// Resolve the production state path and make sure the fallback directory
@@ -54,7 +78,7 @@ pub fn directory_is_writable(dir: &Path) -> bool {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
     let probe = dir.join(format!(
-        ".UltimateSearch.state.probe.{}.{}.{}",
+        ".RipSaw.state.probe.{}.{}.{}",
         std::process::id(),
         counter,
         stamp

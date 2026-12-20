@@ -83,11 +83,11 @@ const MIN_RESULT_ROW_HEIGHT: f32 = 20.0;
 const FILTER_PANEL_HEIGHT: f32 = SPACE_3 * 2.0 + CONTROL_HEIGHT + CHIP_HEIGHT + SPACE_2;
 
 fn results_list_id() -> Id {
-    Id::new("ultimate_search_results_list")
+    Id::new("ripsaw_results_list")
 }
 
 fn browse_list_id() -> Id {
-    Id::new("ultimate_search_browse_list")
+    Id::new("ripsaw_browse_list")
 }
 
 /// A text field the app can focus on behalf of a shortcut or a list handoff.
@@ -683,7 +683,7 @@ impl SuggestionState {
     }
 }
 
-pub struct UltimateSearchApp {
+pub struct RipSawApp {
     pattern: String,
     root: String,
     regex: bool,
@@ -783,7 +783,7 @@ pub struct UltimateSearchApp {
     perf_poll_messages: usize,
 }
 
-impl UltimateSearchApp {
+impl RipSawApp {
     pub fn new(cc: &eframe::CreationContext<'_>, startup: Startup) -> Self {
         #[cfg(feature = "perf-instrument")]
         let perf_new_started = Instant::now();
@@ -791,10 +791,7 @@ impl UltimateSearchApp {
         crate::perf::log("app_new_start", "");
         theme::configure(&cc.egui_ctx);
         let appearance_path = themes::default_appearance_path();
-        let mut appearance_selection = appearance_path
-            .as_deref()
-            .map(ThemeSelection::load)
-            .unwrap_or(ThemeSelection::System);
+        let mut appearance_selection = themes::load_default_selection();
         let (theme_folders, themes) = themes::default_theme_catalog();
         let resolved = themes::resolve_selection(&appearance_selection, &themes);
         let (dark, palette, fixed) = match resolved {
@@ -818,12 +815,9 @@ impl UltimateSearchApp {
         theme::apply_appearance(&cc.egui_ctx, &palette, fixed, dark);
         let filters_open = startup.warning.is_some();
         let history_path = suggestions::default_history_path();
-        let history = history_path
-            .as_deref()
-            .map(History::load)
-            .unwrap_or_default();
+        let history = suggestions::default_history();
 
-        let mut app = UltimateSearchApp {
+        let mut app = RipSawApp {
             pattern: startup.pattern,
             root: startup.root,
             regex: false,
@@ -1385,7 +1379,7 @@ impl UltimateSearchApp {
 
     #[cfg(feature = "perf-instrument")]
     fn maybe_perf_cancel(&mut self) {
-        let Some(limit) = crate::perf::env_u64("ULTIMATESEARCH_PERF_CANCEL_MS") else {
+        let Some(limit) = crate::perf::env_u64("RIPSAW_PERF_CANCEL_MS") else {
             return;
         };
         if self.perf_cancel_at.is_some() {
@@ -1511,7 +1505,7 @@ impl UltimateSearchApp {
         let worker_wake = wake.clone();
         let (sender, receiver) = mpsc::channel();
         let spawn_result = std::thread::Builder::new()
-            .name("UltimateSearch-search".to_string())
+            .name("RipSaw-search".to_string())
             .spawn(move || {
                 #[cfg(feature = "perf-instrument")]
                 crate::perf::log("worker_start", "");
@@ -1924,7 +1918,7 @@ impl UltimateSearchApp {
         let wake = Wakeup::new(&self.ctx);
         let worker_wake = wake.clone();
         let spawned = std::thread::Builder::new()
-            .name("UltimateSearch-browse".to_string())
+            .name("RipSaw-browse".to_string())
             .spawn(move || {
                 let listing = plan.list(&worker_cancel);
                 if sender.send(listing).is_ok() {
@@ -2384,7 +2378,7 @@ impl UltimateSearchApp {
         } else {
             open_with_default(path).map(|message| {
                 format!(
-                    "{message}. Configure [Editor] Command in UltimateSearch.ini to open at the exact line."
+                    "{message}. Configure [Editor] Command in RipSaw.ini to open at the exact line."
                 )
             })
         };
@@ -3342,9 +3336,7 @@ impl UltimateSearchApp {
             ui.painter().galley(pos, galley.clone(), palette.muted);
             let hit_rect = Rect::from_min_size(pos, galley.size());
             ui.interact(hit_rect, ui.id().with("open_with_label"), Sense::hover())
-                .on_hover_text(
-                    "Override with [Editor] Command in UltimateSearch.ini next to the app.",
-                );
+                .on_hover_text("Override with [Editor] Command in RipSaw.ini next to the app.");
         }
     }
 
@@ -4339,7 +4331,7 @@ impl UltimateSearchApp {
     }
 }
 
-impl eframe::App for UltimateSearchApp {
+impl eframe::App for RipSawApp {
     fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         #[cfg(feature = "perf-instrument")]
         let perf_frame_started = Instant::now();
@@ -4503,12 +4495,12 @@ impl eframe::App for UltimateSearchApp {
 
         #[cfg(feature = "perf-instrument")]
         {
-            let hold_ms = crate::perf::env_u64("ULTIMATESEARCH_PERF_HOLD_MS").unwrap_or(0);
+            let hold_ms = crate::perf::env_u64("RIPSAW_PERF_HOLD_MS").unwrap_or(0);
             if self.active.is_none() {
                 if let Some(done_at) = self.perf_done_at {
                     if done_at.elapsed() < Duration::from_millis(hold_ms) {
                         ctx.request_repaint_after(Duration::from_millis(16));
-                    } else if crate::perf::env_flag("ULTIMATESEARCH_PERF_EXIT") {
+                    } else if crate::perf::env_flag("RIPSAW_PERF_EXIT") {
                         crate::perf::log("exit_auto", "");
                         std::process::exit(0);
                     }
@@ -4621,7 +4613,7 @@ fn preferences_window(ctx: &Context, open: &mut bool, data: &PreferenceData) -> 
             });
             ui.add_space(SPACE_1);
             ui.label(
-                RichText::new("Configure [Editor] Command in UltimateSearch.ini next to the app.")
+                RichText::new("Configure [Editor] Command in RipSaw.ini next to the app.")
                     .font(widgets::ui_font(FONT_SMALL))
                     .color(palette.muted),
             );
@@ -5957,15 +5949,14 @@ mod tests {
             palette: Palette::for_dark(true),
             editor_label: "Sublime Text".to_owned(),
             history_path: Some(
-                r"C:\Users\Example\AppData\Local\UltimateSearch\UltimateSearch.history.ini"
-                    .to_owned(),
+                r"C:\Users\Example\AppData\Local\RipSaw\RipSaw.history.ini".to_owned(),
             ),
             history_count: 12,
             appearance_selection: ThemeSelection::System,
             theme_choices: themes::theme_choices(&[]),
             theme_count: 0,
-            theme_folders_text:
-                "C:\\themes\nC:\\Users\\Example\\AppData\\Local\\UltimateSearch\\themes".to_owned(),
+            theme_folders_text: "C:\\themes\nC:\\Users\\Example\\AppData\\Local\\RipSaw\\themes"
+                .to_owned(),
             focus_initial: false,
         };
         let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(780.0, 480.0));
@@ -6144,7 +6135,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn test_browse_app(root: &Path) -> (egui::Context, eframe::Frame, UltimateSearchApp) {
+    fn test_browse_app(root: &Path) -> (egui::Context, eframe::Frame, RipSawApp) {
         let ctx = egui::Context::default();
         let cc = eframe::CreationContext::_new_kittest(ctx.clone());
         let startup = Startup {
@@ -6154,7 +6145,7 @@ mod tests {
             editor: None,
             warning: None,
         };
-        let mut app = UltimateSearchApp::new(&cc, startup);
+        let mut app = RipSawApp::new(&cc, startup);
         app.history_path = None;
         (ctx, eframe::Frame::_new_kittest(), app)
     }
@@ -6162,7 +6153,7 @@ mod tests {
     #[cfg(windows)]
     fn pump_test_frame(
         ctx: &egui::Context,
-        app: &mut UltimateSearchApp,
+        app: &mut RipSawApp,
         frame: &mut eframe::Frame,
         events: Vec<egui::Event>,
     ) {
@@ -6177,11 +6168,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn wait_for_test_browse(
-        ctx: &egui::Context,
-        app: &mut UltimateSearchApp,
-        frame: &mut eframe::Frame,
-    ) {
+    fn wait_for_test_browse(ctx: &egui::Context, app: &mut RipSawApp, frame: &mut eframe::Frame) {
         for _ in 0..400 {
             pump_test_frame(ctx, app, frame, Vec::new());
             if app.browse_loaded && app.browse_pending.is_none() {
@@ -6236,7 +6223,7 @@ mod tests {
     #[cfg(windows)]
     fn pump_test_frame_with_modifiers(
         ctx: &egui::Context,
-        app: &mut UltimateSearchApp,
+        app: &mut RipSawApp,
         frame: &mut eframe::Frame,
         events: Vec<egui::Event>,
         modifiers: egui::Modifiers,
@@ -6253,11 +6240,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn wait_for_test_search(
-        ctx: &egui::Context,
-        app: &mut UltimateSearchApp,
-        frame: &mut eframe::Frame,
-    ) {
+    fn wait_for_test_search(ctx: &egui::Context, app: &mut RipSawApp, frame: &mut eframe::Frame) {
         for _ in 0..800 {
             pump_test_frame(ctx, app, frame, Vec::new());
             if app.active.is_none() {

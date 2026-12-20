@@ -6,6 +6,9 @@ use rg_search_core::read_ini_if_exists;
 
 use crate::open::ResolvedEditor;
 
+const SETTINGS_FILE_NAME: &str = "RipSaw.ini";
+const LEGACY_SETTINGS_FILE_NAME: &str = "UltimateSearch.ini";
+
 pub struct Startup {
     pub root: String,
     pub pattern: String,
@@ -29,21 +32,7 @@ impl Startup {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(Path::to_path_buf));
-        let settings_path = exe_dir.map(|dir| dir.join("UltimateSearch.ini"));
-
-        let mut warnings = Vec::new();
-        let mut editor_command = None;
-        if let Some(path) = &settings_path {
-            match read_ini_if_exists(path) {
-                Ok(Some(ini)) => {
-                    editor_command = ini.get_nonempty("Editor", "Command").map(str::to_owned);
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    warnings.push(format!("Could not read {}: {err}", path.display()));
-                }
-            }
-        }
+        let (editor_command, mut warnings) = read_editor_settings(exe_dir.as_deref());
 
         let editor = if let Some(command) = editor_command {
             match ResolvedEditor::from_template(&command) {
@@ -67,6 +56,29 @@ impl Startup {
             warning: (!warnings.is_empty()).then(|| warnings.join(" ")),
         }
     }
+}
+
+/// Read `[Editor] Command` from `RipSaw.ini`, falling back to the pre-rename
+/// `UltimateSearch.ini` when the new file does not exist.
+fn read_editor_settings(exe_dir: Option<&Path>) -> (Option<String>, Vec<String>) {
+    let Some(dir) = exe_dir else {
+        return (None, Vec::new());
+    };
+    let mut warnings = Vec::new();
+    for file_name in [SETTINGS_FILE_NAME, LEGACY_SETTINGS_FILE_NAME] {
+        let path = dir.join(file_name);
+        match read_ini_if_exists(&path) {
+            Ok(Some(ini)) => {
+                return (
+                    ini.get_nonempty("Editor", "Command").map(str::to_owned),
+                    warnings,
+                );
+            }
+            Ok(None) => {}
+            Err(err) => warnings.push(format!("Could not read {}: {err}", path.display())),
+        }
+    }
+    (None, warnings)
 }
 
 fn resolve_root(arg: Option<&OsStr>) -> String {
@@ -112,4 +124,42 @@ pub fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
         return PathBuf::from(rest);
     }
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_settings_fall_back_to_the_legacy_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(LEGACY_SETTINGS_FILE_NAME),
+            "[Editor]\nCommand=code -g \"{path}:{line}:{col}\"\n",
+        )
+        .unwrap();
+
+        let (command, warnings) = read_editor_settings(Some(dir.path()));
+        assert_eq!(command.as_deref(), Some("code -g \"{path}:{line}:{col}\""));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn editor_settings_prefer_the_ripsaw_file() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(LEGACY_SETTINGS_FILE_NAME),
+            "[Editor]\nCommand=legacy-editor\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join(SETTINGS_FILE_NAME),
+            "[Editor]\nCommand=ripsaw-editor\n",
+        )
+        .unwrap();
+
+        let (command, warnings) = read_editor_settings(Some(dir.path()));
+        assert_eq!(command.as_deref(), Some("ripsaw-editor"));
+        assert!(warnings.is_empty());
+    }
 }

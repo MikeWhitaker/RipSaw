@@ -12,8 +12,10 @@ use crate::settings::{strip_quotes, strip_verbatim_prefix};
 use crate::storage;
 
 /// Name of the human-readable UTF-8 history file stored next to the exe
-/// (or under `%LOCALAPPDATA%\UltimateSearch\` as a fallback).
-pub const HISTORY_FILE_NAME: &str = "UltimateSearch.history.ini";
+/// (or under `%LOCALAPPDATA%\RipSaw\` as a fallback).
+pub const HISTORY_FILE_NAME: &str = "RipSaw.history.ini";
+/// Pre-rename history file, read when no RipSaw history exists yet.
+const LEGACY_HISTORY_FILE_NAME: &str = "UltimateSearch.history.ini";
 
 /// Maximum number of remembered values per field.
 pub const HISTORY_CAP: usize = 20;
@@ -202,9 +204,8 @@ impl History {
     }
 
     pub fn serialize(&self) -> String {
-        let mut out = String::from(
-            "# UltimateSearch suggestion history (UTF-8, one escaped value per line)\n",
-        );
+        let mut out =
+            String::from("# RipSaw suggestion history (UTF-8, one escaped value per line)\n");
         for field in ALL_FIELDS {
             out.push('[');
             out.push_str(field.section());
@@ -298,13 +299,52 @@ pub fn split_glob_tokens(value: &str) -> Vec<String> {
 /// Resolve the single history file used for loads and writes.
 ///
 /// The directory containing the executable is preferred when a probe file can
-/// be created there. Otherwise the `%LOCALAPPDATA%\UltimateSearch` fallback is
+/// be created there. Otherwise the `%LOCALAPPDATA%\RipSaw` fallback is
 /// used. Both paths are injected so tests never touch the real environment.
 pub fn resolve_history_path(
     exe_dir: Option<&Path>,
     local_app_data: Option<&Path>,
 ) -> Option<PathBuf> {
     storage::resolve_state_path(HISTORY_FILE_NAME, exe_dir, local_app_data)
+}
+
+fn resolve_legacy_history_path(
+    exe_dir: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> Option<PathBuf> {
+    storage::resolve_legacy_state_path(LEGACY_HISTORY_FILE_NAME, exe_dir, local_app_data)
+}
+
+fn resolve_history_paths(
+    exe_dir: Option<&Path>,
+    local_app_data: Option<&Path>,
+) -> (Option<PathBuf>, Option<PathBuf>) {
+    (
+        resolve_history_path(exe_dir, local_app_data),
+        resolve_legacy_history_path(exe_dir, local_app_data),
+    )
+}
+
+/// Load the current history file, or the pre-rename file when the current one
+/// does not exist. A corrupt current file stays authoritative and loads empty.
+fn load_history_with_fallback(primary: Option<&Path>, legacy: Option<&Path>) -> History {
+    if let Some(path) = primary {
+        if path.is_file() {
+            return History::load(path);
+        }
+    }
+    legacy.map(History::load).unwrap_or_default()
+}
+
+/// Load the production history, checking the RipSaw location before the legacy
+/// UltimateSearch location.
+pub fn default_history() -> History {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let (primary, legacy) = resolve_history_paths(exe_dir.as_deref(), local_app_data.as_deref());
+    load_history_with_fallback(primary.as_deref(), legacy.as_deref())
 }
 
 /// Resolve the production history path and make sure the fallback directory
@@ -1292,10 +1332,57 @@ mod tests {
         let resolved = resolve_history_path(Some(&not_a_dir), Some(local.path())).unwrap();
         assert_eq!(
             resolved,
-            local.path().join("UltimateSearch").join(HISTORY_FILE_NAME)
+            local.path().join("RipSaw").join(HISTORY_FILE_NAME)
         );
         assert!(resolve_history_path(Some(&not_a_dir), None).is_none());
         assert!(resolve_history_path(None, None).is_none());
+    }
+
+    #[test]
+    fn history_loads_the_legacy_file_until_a_ripsaw_file_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let primary = dir.path().join(HISTORY_FILE_NAME);
+        let legacy = dir.path().join(LEGACY_HISTORY_FILE_NAME);
+        let mut old = History::default();
+        old.record(HistoryField::Find, "legacy-needle");
+        old.record(HistoryField::Folder, "C:\\old");
+        old.save(&legacy);
+
+        assert_eq!(
+            load_history_with_fallback(Some(&primary), Some(&legacy)),
+            old
+        );
+
+        let mut current = History::default();
+        current.record(HistoryField::Find, "current-needle");
+        current.save(&primary);
+        assert_eq!(
+            load_history_with_fallback(Some(&primary), Some(&legacy)),
+            current
+        );
+    }
+
+    #[test]
+    fn history_legacy_path_uses_the_old_local_app_data_folder() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let not_a_dir = exe_dir.path().join("file.txt");
+        fs::write(&not_a_dir, "x").unwrap();
+
+        let (primary, legacy) = resolve_history_paths(Some(&not_a_dir), Some(local.path()));
+        assert_eq!(
+            primary,
+            Some(local.path().join("RipSaw").join(HISTORY_FILE_NAME))
+        );
+        assert_eq!(
+            legacy,
+            Some(
+                local
+                    .path()
+                    .join("UltimateSearch")
+                    .join(LEGACY_HISTORY_FILE_NAME)
+            )
+        );
     }
 
     #[test]

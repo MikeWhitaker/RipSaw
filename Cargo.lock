@@ -2776,6 +2776,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ripsaw"
+version = "0.2.3"
+dependencies = [
+ "eframe",
+ "rfd",
+ "rg_search_core",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.59.0",
+ "winreg",
+ "winresource",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3393,20 +3407,6 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "ultimate_search"
-version = "0.2.3"
-dependencies = [
- "eframe",
- "rfd",
- "rg_search_core",
- "serde_json",
- "tempfile",
- "windows-sys 0.59.0",
- "winreg",
- "winresource",
 ]
 
 [[package]]

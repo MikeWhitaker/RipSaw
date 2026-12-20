@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive an instrumented UltimateSearch build and measure UI behavior.
+"""Drive an instrumented RipSaw build and measure UI behavior.
 
 Dev-only tooling. It copies the executable into a temporary directory, launches
 it with the corpus root and a search pattern, samples working set/CPU through
@@ -7,8 +7,8 @@ the Windows process APIs, and parses the JSONL event log produced by the
 `perf-instrument` feature.
 
 Prerequisites:
-  cargo build --release -p ultimate_search --features perf-instrument
-  python scripts/perf_ui.py --exe target\\release\\UltimateSearch.exe \
+  cargo build --release -p ripsaw --features perf-instrument
+  python scripts/perf_ui.py --exe target\\release\\RipSaw.exe \
       --corpus C:\\Users\\you\\AppData\\Local\\Temp\\us_perf_corpus \
       --out C:\\Users\\you\\AppData\\Local\\Temp\\us_perf_ui
 """
@@ -244,8 +244,8 @@ def main() -> int:
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix="us_perf_ui_"))
-    exe = work / "UltimateSearch.exe"
-    # Copy2 the binary only; no UltimateSearch.ini, so startup exercises editor
+    exe = work / "RipSaw.exe"
+    # Copy2 the binary only; no RipSaw.ini, so startup exercises editor
     # auto-detection and does not read any user configuration.
     subprocess.run(["cmd", "/c", "copy", "/Y", str(exe_source), str(exe)],
                    check=True, capture_output=True)
@@ -261,51 +261,51 @@ def main() -> int:
             "name": "startup-nomatch",
             "root": str(main_root),
             "pattern": "ZZZ_NOT_PRESENT_9417",
-            "env": {"ULTIMATESEARCH_PERF_HOLD_MS": "1000"},
+            "env": {"RIPSAW_PERF_HOLD_MS": "1000"},
             "notes": "startup plus no-result traversal; idle frame baseline",
         },
         {
             "name": "stream-rare",
             "root": str(main_root),
             "pattern": "RARE_NEEDLE_7f3a",
-            "env": {"ULTIMATESEARCH_PERF_HOLD_MS": "1000"},
+            "env": {"RIPSAW_PERF_HOLD_MS": "1000"},
             "notes": "small streaming result set (100 files)",
         },
         {
             "name": "dense-ctx2-hold3s",
             "root": str(main_root),
             "pattern": "needle",
-            "env": {"ULTIMATESEARCH_PERF_HOLD_MS": "3000"},
+            "env": {"RIPSAW_PERF_HOLD_MS": "3000"},
             "notes": "10.5k file messages, ~517k rows, 3s post-done rendering",
         },
         {
             "name": "many-small",
             "root": str(corpus / "patho" / "many_small"),
             "pattern": "needle",
-            "env": {"ULTIMATESEARCH_PERF_HOLD_MS": "1000"},
+            "env": {"RIPSAW_PERF_HOLD_MS": "1000"},
             "notes": "20k file messages",
         },
         {
             "name": "cancel-queued-dense",
             "root": str(main_root),
             "pattern": "needle",
-            "env": {"ULTIMATESEARCH_PERF_HOLD_MS": "800",
-                    "ULTIMATESEARCH_PERF_CANCEL_MS": "150"},
+            "env": {"RIPSAW_PERF_HOLD_MS": "800",
+                    "RIPSAW_PERF_CANCEL_MS": "150"},
             "notes": "cancel while many File messages are queued",
         },
         {
             "name": "cancel-huge-file",
             "root": str(large_root),
             "pattern": "ZZZ_NOT_PRESENT_9417",
-            "env": {"ULTIMATESEARCH_PERF_HOLD_MS": "500",
-                    "ULTIMATESEARCH_PERF_CANCEL_MS": "20"},
+            "env": {"RIPSAW_PERF_HOLD_MS": "500",
+                    "RIPSAW_PERF_CANCEL_MS": "20"},
             "notes": "cancel while one 512 MiB file is being scanned",
         },
         {
             "name": "long-line-view",
             "root": str(longline_root),
             "pattern": "NEEDLE_LONG_UI",
-            "env": {"ULTIMATESEARCH_PERF_HOLD_MS": "2000"},
+            "env": {"RIPSAW_PERF_HOLD_MS": "2000"},
             "notes": "4 lines x 64 KiB rendered after completion",
         },
     ]
@@ -322,9 +322,9 @@ def main() -> int:
         warm_root.mkdir(parents=True, exist_ok=True)
         (warm_root / "a.txt").write_text("alpha\nbeta\n", encoding="utf-8")
         warm_env = os.environ.copy()
-        warm_env["ULTIMATESEARCH_PERF_LOG"] = str(work / "warmup.jsonl")
-        warm_env["ULTIMATESEARCH_PERF_EXIT"] = "1"
-        warm_env["ULTIMATESEARCH_PERF_HOLD_MS"] = "0"
+        warm_env["RIPSAW_PERF_LOG"] = str(work / "warmup.jsonl")
+        warm_env["RIPSAW_PERF_EXIT"] = "1"
+        warm_env["RIPSAW_PERF_HOLD_MS"] = "0"
         subprocess.run(
             [str(exe), str(warm_root), "ZZZ_WARMUP"],
             env=warm_env, timeout=args.timeout,
@@ -337,8 +337,8 @@ def main() -> int:
             if log_path.exists():
                 log_path.unlink()
             env = os.environ.copy()
-            env["ULTIMATESEARCH_PERF_LOG"] = str(log_path)
-            env["ULTIMATESEARCH_PERF_EXIT"] = "1"
+            env["RIPSAW_PERF_LOG"] = str(log_path)
+            env["RIPSAW_PERF_EXIT"] = "1"
             env.update(case["env"])
             print(f"running {case['name']} [{repeat}] ...", flush=True)
             popen_wall_ms = time.time() * 1000.0

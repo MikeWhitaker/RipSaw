@@ -184,7 +184,7 @@ fn with_tooltip(response: Response, tooltip: Option<&str>) -> Response {
 /// route focus shortcuts and list-to-field handoffs, so they must not depend on
 /// the current UI nesting depth.
 pub fn text_field_id(key: &'static str) -> egui::Id {
-    egui::Id::new(("ultimate_search_text_field", key))
+    egui::Id::new(("ripsaw_text_field", key))
 }
 
 /// Select a field's entire value once focus has been requested. The selection

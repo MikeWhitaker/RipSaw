@@ -145,7 +145,7 @@ Browse is a scope preview, so every existing filter applies:
 - `crates/rg_search_core/src/browse.rs` — `BrowseOptions`, `BrowseEntry`,
   `BrowseListing`, and `BrowsePlan`. Uses the same ignore walker and file
   filters as search, limited to depth 1.
-- `crates/ultimate_search/src/app.rs` — Browse state, background listing
+- `crates/ripsaw/src/app.rs` — Browse state, background listing
   worker, debounce, history, table rendering, and search-mode transitions.
 - `docs/browse-mode.md` is the behavior reference; `README.md` documents the
   user-facing controls.
