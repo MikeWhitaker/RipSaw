@@ -857,7 +857,7 @@ fn default_search_workers() -> usize {
 /// globs are applied as a filter on top of the hidden/.gitignore rules rather
 /// than via `WalkBuilder::overrides`, because the ignore crate gives overrides
 /// precedence over those rules.
-fn configure_walk_builder(
+pub(crate) fn configure_walk_builder(
     mut builder: WalkBuilder,
     search_hidden: bool,
     respect_gitignore: bool,
@@ -1214,13 +1214,25 @@ where
 }
 
 fn build_overrides(options: &SearchOptions) -> Result<Option<Override>, SearchError> {
-    let include = split_globs(&options.include_globs);
-    let exclude = split_globs(&options.exclude_globs);
+    build_glob_overrides(
+        &options.root,
+        &options.include_globs,
+        &options.exclude_globs,
+    )
+}
+
+pub(crate) fn build_glob_overrides(
+    root: &Path,
+    include_globs: &str,
+    exclude_globs: &str,
+) -> Result<Option<Override>, SearchError> {
+    let include = split_globs(include_globs);
+    let exclude = split_globs(exclude_globs);
     if include.is_empty() && exclude.is_empty() {
         return Ok(None);
     }
 
-    let mut builder = OverrideBuilder::new(&options.root);
+    let mut builder = OverrideBuilder::new(root);
     builder
         .case_insensitive(true)
         .map_err(|err| SearchError::InvalidGlob {
@@ -1286,7 +1298,7 @@ fn normalize_path_for_glob(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-enum FileNameFilter {
+pub(crate) enum FileNameFilter {
     None,
     Globs {
         basename: GlobSet,
@@ -1300,7 +1312,11 @@ enum FileNameFilter {
 }
 
 impl FileNameFilter {
-    fn new(value: &str, fuzzy: bool, case_mode: CaseMode) -> Result<FileNameFilter, SearchError> {
+    pub(crate) fn new(
+        value: &str,
+        fuzzy: bool,
+        case_mode: CaseMode,
+    ) -> Result<FileNameFilter, SearchError> {
         let value = value.trim();
         if value.is_empty() {
             return Ok(FileNameFilter::None);
@@ -1357,7 +1373,7 @@ impl FileNameFilter {
         Ok(FileNameFilter::Globs { basename, relpath })
     }
 
-    fn matches(&self, relative: &Path, file_name: &str) -> bool {
+    pub(crate) fn matches(&self, relative: &Path, file_name: &str) -> bool {
         match self {
             FileNameFilter::None => true,
             FileNameFilter::Globs { basename, relpath } => {

@@ -3404,6 +3404,7 @@ dependencies = [
  "rg_search_core",
  "serde_json",
  "tempfile",
+ "windows-sys 0.59.0",
  "winreg",
  "winresource",
 ]

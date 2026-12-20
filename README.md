@@ -18,7 +18,7 @@ substitute your own clone path if it differs.
 
 | Path | Purpose |
 |---|---|
-| `crates/rg_search_core` | Shared search engine: ripgrep-based matching, context blocks, include/exclude filters, fuzzy matching, UTF-8/UTF-16 BOM handling, thread-safe per-file cache |
+| `crates/rg_search_core` | Shared search engine: ripgrep-based matching, context blocks, include/exclude filters, fuzzy matching, UTF-8/UTF-16 BOM handling, thread-safe per-file cache, and one-level folder listings for Browse mode |
 | `crates/rg_tc` | `rg_tc.wdx64` Total Commander content plugin |
 | `crates/ultimate_search` | `UltimateSearch.exe` egui/eframe desktop UI |
 | `scripts/build-dist.ps1` | Release build and `dist` packaging |
@@ -205,8 +205,9 @@ on another key if you still want the native dialog.
 - **Hidden / gitignore:** hidden files/dotfiles are skipped by default;
   `.gitignore` and `.ignore` rules are respected by default. Both are
   toggleable.
-- **Searching:** press Enter in the Find or In field, or click **Search**.
-  Results stream in as files finish. **Cancel** (or Esc) stops the search.
+- **Searching:** press Enter in the Find field, press Enter in In when a query
+  is present, or click **Search**. Results stream in as files finish.
+  **Cancel** (or Esc) stops the search.
 - **Opening a hit:** select a result line or file header and click **Open**, or
   double-click it. A file header opens its first match. The line number and the
   first match character column are passed to the editor.
@@ -218,6 +219,76 @@ on another key if you still want the native dialog.
   an **Appearance** section (theme picker and **Reload themes**), the resolved
   editor, and the suggestion-history file location. **Clear history** removes
   all remembered completion values.
+
+### Keyboard navigation
+
+The app is fully usable without the mouse. Press **F1** for the in-app shortcut
+reference (also available from **Preferences**).
+
+- **Panes:** **Ctrl+F** focuses Find, **Ctrl+L** focuses In,
+  **Ctrl+Shift+F** opens/focuses Filters (pressing it again while Filters has
+  focus hides it), **F6** / **Shift+F6** cycle Find, In, Filters (when open),
+  and the results/Browse list, **Ctrl+,** opens Preferences, and **F1** opens
+  the shortcut list. Direct focus shortcuts select existing text so typing
+  replaces it.
+- **Lists:** Tab treats each list as a single stop. Up/Down move the cursor,
+  PageUp/PageDown move a page, Home/End jump to the ends, Enter opens the
+  selection, and Space folds a result header. Down from Find or In enters the
+  visible list without skipping its first row; Up from the first row returns to
+  Find (search results) or In (Browse). In results, Left selects a line's header
+  or collapses a header, and Right expands a header or selects its first line.
+  In Browse, Right/Enter enter a folder and Left goes to the parent; F5 and
+  Alt+Left/Right/Up keep their existing navigation.
+- **Type to search:** typing a printable character other than Space while a list
+  has focus moves to Find and appends to the query (Space keeps its list action);
+  **Ctrl+F** selects the whole query so typing replaces it. Enter still starts
+  the search.
+- **Esc order:** close dialog → dismiss inline suggestion → cancel running
+  search → return from a list/control to Find or In → no-op. Esc never clears
+  text.
+- **Browse sorting:** Ctrl+1/2/3 sort by Name/Modified/Size with the same
+  direction toggle as the column headers.
+- Mouse and keyboard share the same selection. Keyboard movement scrolls the
+  selected row into view, and a focus ring marks the active list row.
+
+See [docs/keyboard-navigation-plan.md](docs/keyboard-navigation-plan.md) for
+the full interaction rules and implementation notes.
+
+### Browse mode
+
+When no search is showing — at startup or after Find is cleared — the results
+pane lists the folders and files directly inside **In**. It uses the same
+hidden, gitignore, and file filters as search, so it previews the scope a
+search would scan.
+
+- **Table:** click the Name, Modified, or Size header to sort. Folders always
+  appear above files and are sorted separately. The default is Modified
+  newest-first; a newly selected column uses its natural direction (Name
+  ascending, Modified and Size descending). Folder Size is `—`.
+- **Opening:** single-click selects. Double-click or press Enter with the table
+  focused to open; the top **Open** button opens the same selection. Folders
+  are entered and update In; files open in the configured editor.
+- **Navigation:** entering a folder changes the scope and adds it to Browse
+  history. **Up** or Alt+Up goes to the parent; Alt+Left/Alt+Right move through
+  history. Edits to In commit on Enter or focus loss. An invalid path shows an
+  error and leaves the current table in place. Choosing a folder with **Browse**
+  commits the new scope.
+- **Filters:** hidden/gitignore rules, File name, Include, and Exclude all
+  apply. File name and glob filters affect files only; folders remain visible
+  for navigation. Text filters update live after a short pause; hidden,
+  gitignore, fuzzy-file-name, and case changes apply immediately.
+- **Freshness:** the list reloads when the window regains focus, on F5, or with
+  **Refresh**. A search refreshes it the next time Browse is shown. Selection is
+  preserved where the item still exists.
+- **Search handoff:** typing in Find leaves Browse in place until Enter or
+  **Search** starts the search. Clearing Find returns to Browse and cancels an
+  in-flight search. No-match and cancelled search states stay visible while a
+  query is present.
+- **Empty states:** an empty folder, a fully filtered table (with **Clear
+  filters**), and an unreadable folder are distinguished instead of showing a
+  blank pane.
+
+See [docs/browse-mode.md](docs/browse-mode.md) for the full interaction rules.
 
 ### Themes
 
@@ -456,18 +527,26 @@ python .\scripts\test_wdx.py
 
 Current verification:
 
-- **79 Rust tests pass**: 27 core tests (context grouping, regex/literal/fuzzy,
-  filters, UTF-16, binary handling, cache, first-match-only) plus 6 plugin
-  tests and 46 app tests (including inline-completion candidate generation,
-  glob segment preservation, ranking/caps, history escaping and round-trip,
+- **105 Rust tests pass**: 32 core tests (context grouping, regex/literal/fuzzy,
+  filters, UTF-16, binary handling, cache, first-match-only, plus immediate
+  one-level Browse listings, folder-preserving globs, file-name/hidden/
+  gitignore filtering, and invalid-filter/root validation), 6 plugin tests,
+  and 67 app tests (including inline-completion candidate generation, glob
+  segment preservation, ranking/caps, history escaping and round-trip,
   temp-dir path resolution, directory completion, live extension/noise
   context, Tab/Shift+Tab/Esc/Enter and caret interaction in the text-field
   widget, launching a `.cmd` editor through the placeholder template, hex
   color parsing, JSONC comments/trailing commas, VS Code key mapping and
   partial-theme derivation, theme discovery precedence and persistence,
   bundled-theme parsing/usability and local override, built-in
-  selection/fallback behavior, and the Preferences dialog fitting the 780x480
-  minimum window).
+  selection/fallback behavior, the Preferences dialog fitting the 780x480
+  minimum window, Browse sorting, counts, timestamps, click/Enter folder
+  entry, Back history, search-to-Browse handoff, invalid paths, header
+  sorting, live-filter debounce/restore, and keyboard navigation: list
+  cursors, Down/Up handoffs, result folding, Browse enter/parent, Esc and
+  dialog focus restoration, type-to-search, direct pane/filter shortcuts,
+  Browse sort shortcuts, empty-folder focus return, nearest-row selection on
+  refresh, and the shortcut overlay fitting 780x480).
 - `scripts\test_wdx.py` passes. It loads a copy of `dist\rg_tc.wdx64` with its
   sidecar INI from a temp directory and checks field enumeration, SDK return
   values, `FirstMatch`/`Matches`, UTF-16 and Unicode paths, binary files,

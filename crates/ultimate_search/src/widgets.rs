@@ -180,6 +180,37 @@ fn with_tooltip(response: Response, tooltip: Option<&str>) -> Response {
     }
 }
 
+/// Stable ID for one of the app's five text fields. The app uses these IDs to
+/// route focus shortcuts and list-to-field handoffs, so they must not depend on
+/// the current UI nesting depth.
+pub fn text_field_id(key: &'static str) -> egui::Id {
+    egui::Id::new(("ultimate_search_text_field", key))
+}
+
+/// Select a field's entire value once focus has been requested. The selection
+/// is applied to the persisted `TextEdit` state and becomes visible next frame.
+pub fn select_all_text(ui: &Ui, id: egui::Id, chars: usize) {
+    let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(chars),
+        )));
+    state.store(ui.ctx(), id);
+}
+
+/// Put the caret at the end of a field, used when a list hands text to Find.
+pub fn caret_to_end(ui: &Ui, id: egui::Id, chars: usize) {
+    let mut state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(
+            egui::text::CCursor::new(chars),
+        )));
+    state.store(ui.ctx(), id);
+}
+
 /// A compact text button for menus, sized from its label.
 pub fn menu_bar_item(ui: &mut Ui, label: &str, palette: &Palette) -> Response {
     let font = ui_font(FONT_BUTTON);
@@ -320,9 +351,11 @@ pub fn action_button(
 /// gains focus, so cached live context can refresh). It returns a full accepted
 /// value plus the untyped suffix, and the widget enforces focus/caret rules,
 /// Tab acceptance, Esc dismissal and suppression while the value is unchanged.
+#[allow(clippy::too_many_arguments)]
 pub fn text_field(
     ui: &mut Ui,
     rect: Rect,
+    id: egui::Id,
     value: &mut String,
     hint: &str,
     palette: &Palette,
@@ -341,7 +374,7 @@ pub fn text_field(
     );
 
     let inner = rect.shrink(1.0);
-    let field_id = ui.make_persistent_id(("us_text_field", hint));
+    let field_id = id;
 
     // Drop state that no longer belongs to the current value.
     if completion.dismissed_value.as_deref() != Some(value.as_str()) {
@@ -1166,6 +1199,7 @@ mod tests {
                 let response = text_field(
                     ui,
                     rect,
+                    text_field_id("test"),
                     value,
                     "Test field",
                     palette,
