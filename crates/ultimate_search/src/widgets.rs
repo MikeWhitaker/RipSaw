@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use eframe::egui::widgets::text_edit::TextEditState;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, Direction, DragValue, Event, FontId,
-    Galley, Key, Layout, Margin, Pos2, Rect, Response, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, Vec2, WidgetInfo, WidgetType,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, Direction, DragValue, Event,
+    EventFilter, FontId, Galley, Key, Layout, Margin, Pos2, Rect, Response, Sense, Stroke,
+    StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
 };
 
 use crate::suggestions::Suggestion;
@@ -448,6 +448,23 @@ pub fn text_field(
         .margin(Margin::symmetric(FIELD_PAD_X as i8, 0))
         .show(&mut child);
     let response = output.response;
+
+    // Keep Esc with the app's layered Esc handling. egui otherwise clears the
+    // focused widget on Esc, which strands focus after Esc cancels a search
+    // even though the field that started it should remain the keyboard home.
+    if response.has_focus() {
+        ui.memory_mut(|memory| {
+            memory.set_focus_lock_filter(
+                field_id,
+                EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                    tab: false,
+                },
+            );
+        });
+    }
 
     let focused = response.has_focus();
     let gained_focus = focused && !completion.was_focused;
@@ -1380,5 +1397,41 @@ mod tests {
         );
         assert_eq!(value, "foo");
         assert!(!completion.ghost_visible);
+    }
+
+    #[test]
+    fn escape_keeps_focus_in_the_field_for_the_app_layers() {
+        let ctx = egui::Context::default();
+        let palette = Palette::for_dark(false);
+        let mut value = String::new();
+        let mut completion = FieldCompletionState::default();
+        assert!(run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            true
+        ));
+        run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            Vec::new(),
+            false,
+        );
+        let focused = run_frame(
+            &ctx,
+            &mut value,
+            &mut completion,
+            &palette,
+            vec![key_event(Key::Escape, Modifiers::NONE)],
+            false,
+        );
+        assert!(
+            focused,
+            "Esc must reach the app's layered handling without dropping field focus"
+        );
     }
 }

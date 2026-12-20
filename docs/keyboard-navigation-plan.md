@@ -13,7 +13,8 @@ different state from the keyboard.
 
 ## Starting point (before this work)
 
-- **Find** is focused at startup. **Enter** in Find/In runs a search, **Esc**
+- **Find** was focused at startup (now **File name** is the default field).
+  **Enter** in Find/In runs a search, **Esc**
   cancels a running search, **F5** reloads Browse, and **Alt+Up/Left/Right**
   navigate Browse. **Tab** accepts an inline ghost suggestion; the next Tab
   moves focus.
@@ -32,9 +33,10 @@ different state from the keyboard.
 1. **A list has one cursor and one Tab stop.** Up/Down moves that cursor.
    Individual rows are never Tab stops. A list with no selection selects its
    first selectable row when it receives focus.
-2. **Find is home; Down enters the visible list; Up/Esc comes back.** Find is
-   for typing, the list is for navigating. The list belongs to Find in search
-   mode and to In in Browse mode; Up from the first row returns to that owner.
+2. **File name is the default field; Find is home for the query; Down enters
+   the visible list; Up/Esc comes back.** File name and Find are for typing,
+   the list is for navigating. The list belongs to Find in search mode and to
+   In in Browse mode; Up from the first row returns to that owner.
 3. **Enter commits, Esc backs out.** Enter runs a search from Find/In, opens
    the selected item from a list, and activates a focused button/chip. Esc is
    layered, never destructive by accident:
@@ -65,10 +67,11 @@ Direct-focus shortcuts select the existing field text so typing replaces it.
 
 | Key | Action |
 |---|---|
+| Startup | Focus **File name**, the first field at the top |
 | `Ctrl+F` | Focus **Find**, with the current query selected |
 | `Ctrl+L` | Focus **In**, with the current path selected |
-| `Ctrl+Shift+F` | Open Filters if closed and focus **File name**. If Filters already has focus, hide it and return to Find. If Filters is open and focus is elsewhere, focus it without hiding it. |
-| `F6` / `Shift+F6` | Next/previous pane: Find → In → Filters (only when open) → results/Browse list |
+| `Ctrl+Shift+F` | Open Filters if closed and focus **Include**. If Filters already has focus, hide it and return to Find. If Filters is open and focus is elsewhere, focus it without hiding it. |
+| `F6` / `Shift+F6` | Next/previous pane: File name → Find → In → Filters (only when open) → results/Browse list |
 | `Ctrl+,` | Open Preferences |
 | `F1` | Open the keyboard shortcut reference |
 | `F5` | Reload Browse (existing) |
@@ -81,9 +84,9 @@ the only path. The bottom message bar has no focus stop.
 
 | Key | Action |
 |---|---|
-| `Enter` (Find/In) | Run the search; in In with no query, commit the folder (existing) |
+| `Enter` (File name/Find/In) | Run the search; in File name or In with no query, commit the folder (existing) |
 | `Down` | Move into the visible list, selecting the first row if none is selected |
-| `Tab` | Accept a visible ghost suggestion and stay; the next Tab moves focus (existing) |
+| `Tab` | Accept a visible ghost suggestion and stay; the next Tab moves focus. An empty File name field has no ghost, so Tab moves to Find. |
 | `Shift+Tab` | Move focus; never accepts a ghost (existing) |
 | `Esc` | Dismiss a visible ghost (existing); otherwise use the layered Esc rules |
 
@@ -152,11 +155,13 @@ going up/back/forward could reselect the folder navigated from when possible.
 ## Discoverability
 
 - **F1 shortcut reference** lists every shortcut grouped as above. Esc closes
-  it. This is the source of truth and can also be opened from Preferences.
+  it. This is the source of truth and can also be opened from the top menu
+  bar's **Shortcuts** item or from Preferences.
 - Tooltips for Search, Filters, Preferences, and the lists include their
   shortcuts, e.g. “Show filters (Ctrl+Shift+F)”.
-- The existing empty-state Enter/Esc hints stay; the list focus ring makes the
-  active navigation surface obvious.
+- Completed empty states point at the next useful action instead of showing a
+  Cancel hint when nothing is running; the list focus ring makes the active
+  navigation surface obvious.
 - README gains a "Keyboard navigation" section once the keys exist.
 
 ## Implementation notes
@@ -229,12 +234,13 @@ shortcut double-fires; Esc has one observable priority order.
 
 Manual scenarios:
 
-1. Launch → Find focused → type query → Enter → wait/stream → Down → Up/Down →
-   Space/Left/Right → Enter opens → return to app → selection unchanged.
+1. Launch → File name focused → type a name/extension filter → Enter query in
+   Find → Enter → wait/stream → Down → Up/Down → Space/Left/Right → Enter opens
+   → return to app → selection unchanged.
 2. Launch → In (Ctrl+L) → Enter path → Down → arrows → Right/Enter enters
    folder → Left/Alt+Left/Alt+Right → F5 → Ctrl+F → type → Enter.
-3. Ctrl+Shift+F opens and focuses Filters; Tab/Space/Enter edit filters; Esc
-   returns to Find; Down enters results.
+3. Ctrl+Shift+F opens and focuses Filters (Include); Tab/Space/Enter edit
+   filters; Esc returns to Find; Down enters results.
 4. F6/Shift+F6 cycles panes; closed Filters are skipped; focus ring is always
    visible; Tab never walks individual rows.
 5. Ctrl+, then Esc closes Preferences and restores focus; F1 opens and closes

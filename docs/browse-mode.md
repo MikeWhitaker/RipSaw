@@ -10,9 +10,10 @@ as a preview of the scope that a search would use.
 ## Layout
 
 ```
-Find  [ Search text (literal, regex, or fuzzy) ]  Text Regex Fuzzy  [Search]  Cancel  Open
-In    [ C:\Data\Repos\UltimateSearch ]                                      [Browse]
-      Case sensitive  Smart case  Whole word  Context - 2 +         Filters 0
+File name  [ *.rs; utils                                             ]
+Find       [ Search text (literal, regex, or fuzzy) ]  Text Regex Fuzzy  [Search]  Cancel  Open
+In         [ C:\Data\Repos\UltimateSearch ]                                      [Browse]
+           Case sensitive  Smart case  Whole word  Context - 2 +         Filters 0
 ------------------------------------------------------------------------------
 4 folders · 4 files                                              Up    Refresh
 Name                                         Modified ↓               Size
@@ -65,8 +66,10 @@ right.
 Browse is a scope preview, so every existing filter applies:
 
 - Hidden files and gitignore rules apply to both files and folders.
-- File name, Include, and Exclude globs filter **files only**. Folders remain
-  visible so the user can always drill into them.
+- File name is the first field at the top and is focused at startup; Include
+  and Exclude stay in the Filters panel. All three glob filters filter
+  **files only**. Folders remain visible so the user can always drill into
+  them.
 - Text-like filter changes (File name, Include, Exclude) update the listing
   live after a short pause. Hidden/gitignore, fuzzy-file-name, and case-mode
   changes apply immediately.
@@ -75,8 +78,9 @@ Browse is a scope preview, so every existing filter applies:
 
 ## Search lifecycle
 
-- Browse is the initial view. Typing in Find leaves Browse visible until Enter
-  (or Search) starts the search.
+- Browse is the initial view. File name is focused at startup, so typing there
+  filters the listing immediately. Typing in Find leaves Browse visible until
+  Enter (or Search) starts the search.
 - Starting a search switches to Search mode. No-match and cancelled states keep
   their current results-pane treatment.
 - Clearing Find returns to Browse. If a search is still running when Find is

@@ -195,19 +195,20 @@ on another key if you still want the native dialog.
 - **Context:** 0–50 lines before and after hits; default 2. Blocks separated by
   gaps are shown with a compact `…` in the gutter. Matching lines get a colon
   after the line number.
-- **File name:** optional. A plain fragment is a case-insensitive substring
-  filter; globs such as `*.rs` work too. `Fuzzy file names` treats this field
-  as a subsequence query against the file name (or relative path when the
-  query contains a slash).
+- **File name:** the first field at the top of the window and the one focused
+  at startup, so files can be narrowed by name or extension before anything
+  else. A plain fragment is a case-insensitive substring filter; globs such as
+  `*.rs` work too. `Fuzzy file names` treats this field as a subsequence query
+  against the file name (or relative path when the query contains a slash).
 - **Include / Exclude:** semicolon-, comma-, or newline-separated globs.
   Include/exclude filtering is applied on top of the hidden/gitignore rules;
   an include glob does not un-ignore a hidden or gitignored file.
 - **Hidden / gitignore:** hidden files/dotfiles are skipped by default;
   `.gitignore` and `.ignore` rules are respected by default. Both are
   toggleable.
-- **Searching:** press Enter in the Find field, press Enter in In when a query
-  is present, or click **Search**. Results stream in as files finish.
-  **Cancel** (or Esc) stops the search.
+- **Searching:** press Enter in the Find field, press Enter in File name or In
+  when a query is present, or click **Search**. Results stream in as files
+  finish. **Cancel** (or Esc) stops the search.
 - **Opening a hit:** select a result line or file header and click **Open**, or
   double-click it. A file header opens its first match. The line number and the
   first match character column are passed to the editor.
@@ -223,13 +224,15 @@ on another key if you still want the native dialog.
 ### Keyboard navigation
 
 The app is fully usable without the mouse. Press **F1** for the in-app shortcut
-reference (also available from **Preferences**).
+reference (also available from the top menu bar's **Shortcuts** item and from
+**Preferences**).
 
-- **Panes:** **Ctrl+F** focuses Find, **Ctrl+L** focuses In,
-  **Ctrl+Shift+F** opens/focuses Filters (pressing it again while Filters has
-  focus hides it), **F6** / **Shift+F6** cycle Find, In, Filters (when open),
-  and the results/Browse list, **Ctrl+,** opens Preferences, and **F1** opens
-  the shortcut list. Direct focus shortcuts select existing text so typing
+- **Panes:** **File name** is focused at startup. **Ctrl+F** focuses Find,
+  **Ctrl+L** focuses In, **Ctrl+Shift+F** opens/focuses Filters (focusing
+  Include; pressing it again while Filters has focus hides it), **F6** /
+  **Shift+F6** cycle File name, Find, In, Filters (when open), and the
+  results/Browse list, **Ctrl+,** opens Preferences, and **F1** opens the
+  shortcut list. Direct focus shortcuts select existing text so typing
   replaces it.
 - **Lists:** Tab treats each list as a single stop. Up/Down move the cursor,
   PageUp/PageDown move a page, Home/End jump to the ends, Enter opens the
@@ -243,6 +246,8 @@ reference (also available from **Preferences**).
   has focus moves to Find and appends to the query (Space keeps its list action);
   **Ctrl+F** selects the whole query so typing replaces it. Enter still starts
   the search.
+- **Tab:** accepts a visible ghost suggestion; the next Tab moves focus. An
+  empty File name field shows no suggestion, so Tab goes straight to Find.
 - **Esc order:** close dialog → dismiss inline suggestion → cancel running
   search → return from a list/control to Find or In → no-op. Esc never clears
   text.
@@ -274,9 +279,11 @@ search would scan.
   error and leaves the current table in place. Choosing a folder with **Browse**
   commits the new scope.
 - **Filters:** hidden/gitignore rules, File name, Include, and Exclude all
-  apply. File name and glob filters affect files only; folders remain visible
-  for navigation. Text filters update live after a short pause; hidden,
-  gitignore, fuzzy-file-name, and case changes apply immediately.
+  apply. File name is the first field at the top, so name/extension filtering
+  works without opening the Filters panel. File name and glob filters affect
+  files only; folders remain visible for navigation. Text filters update live
+  after a short pause; hidden, gitignore, fuzzy-file-name, and case changes
+  apply immediately.
 - **Freshness:** the list reloads when the window regains focus, on F5, or with
   **Refresh**. A search refreshes it the next time Browse is shown. Selection is
   preserved where the item still exists.

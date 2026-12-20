@@ -52,7 +52,7 @@ const BROWSE_UP_WIDTH: f32 = 44.0;
 const BROWSE_REFRESH_WIDTH: f32 = 66.0;
 const BROWSE_ACTION_GAP: f32 = SPACE_2;
 
-const LABEL_COL_WIDTH: f32 = 36.0;
+const LABEL_COL_WIDTH: f32 = 64.0;
 const SEGMENTED_WIDTH: f32 = 156.0;
 const SEARCH_WIDTH: f32 = 70.0;
 const CANCEL_WIDTH: f32 = 68.0;
@@ -70,7 +70,7 @@ const SPINNER_AREA_WIDTH: f32 = 22.0;
 const HEADER_COUNT_GAP: f32 = SPACE_3;
 const ROW_VERTICAL_PAD: f32 = 4.0;
 const MIN_RESULT_ROW_HEIGHT: f32 = 20.0;
-const FILTER_PANEL_HEIGHT: f32 = SPACE_3 * 2.0 + CONTROL_HEIGHT * 2.0 + CHIP_HEIGHT + SPACE_2 * 2.0;
+const FILTER_PANEL_HEIGHT: f32 = SPACE_3 * 2.0 + CONTROL_HEIGHT + CHIP_HEIGHT + SPACE_2;
 
 fn results_list_id() -> Id {
     Id::new("ultimate_search_results_list")
@@ -83,9 +83,10 @@ fn browse_list_id() -> Id {
 /// A text field the app can focus on behalf of a shortcut or a list handoff.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FocusField {
+    FileName,
     Find,
     In,
-    FileName,
+    Include,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -113,6 +114,7 @@ impl FocusRequest {
 enum FocusRegion {
     #[default]
     None,
+    FileName,
     Find,
     In,
     Filters,
@@ -562,6 +564,14 @@ enum CalloutKind {
     Notice,
 }
 
+/// Everything the search-result empty state needs for one state. The hints are
+/// static because each state has a fixed, small set of next actions.
+struct SearchEmptyState {
+    title: String,
+    detail: String,
+    hints: &'static [(&'static str, &'static str)],
+}
+
 struct OpenTarget {
     path: PathBuf,
     line: u64,
@@ -786,8 +796,11 @@ impl UltimateSearchApp {
             notice: None,
             settings_warning: startup.warning,
             scroll_to_top: false,
-            focus_request: Some(FocusRequest::new(FocusField::Find, FocusPlacement::Keep)),
-            focus_region: FocusRegion::Find,
+            focus_request: Some(FocusRequest::new(
+                FocusField::FileName,
+                FocusPlacement::Keep,
+            )),
+            focus_region: FocusRegion::FileName,
             focus_restore_pending: None,
             filters_open,
             preferences_open: false,
@@ -985,10 +998,10 @@ impl UltimateSearchApp {
             if id == widgets::text_field_id("root") {
                 return FocusRegion::In;
             }
-            if id == widgets::text_field_id("file_name")
-                || id == widgets::text_field_id("include")
-                || id == widgets::text_field_id("exclude")
-            {
+            if id == widgets::text_field_id("file_name") {
+                return FocusRegion::FileName;
+            }
+            if id == widgets::text_field_id("include") || id == widgets::text_field_id("exclude") {
                 return FocusRegion::Filters;
             }
             if id == results_list_id() || id == browse_list_id() {
@@ -1000,6 +1013,9 @@ impl UltimateSearchApp {
 
     fn focus_zone(&mut self, ctx: &Context, region: FocusRegion) {
         match region {
+            FocusRegion::FileName => {
+                self.request_input_focus(FocusField::FileName, FocusPlacement::Keep);
+            }
             FocusRegion::Find => {
                 self.request_input_focus(FocusField::Find, FocusPlacement::Keep);
             }
@@ -1008,7 +1024,7 @@ impl UltimateSearchApp {
             }
             FocusRegion::Filters => {
                 self.filters_open = true;
-                self.request_input_focus(FocusField::FileName, FocusPlacement::Keep);
+                self.request_input_focus(FocusField::Include, FocusPlacement::Keep);
             }
             FocusRegion::List => {
                 if self.browse_mode {
@@ -1028,7 +1044,7 @@ impl UltimateSearchApp {
 
     fn cycle_focus(&mut self, ctx: &Context, backward: bool) {
         let current = self.current_focus_region(ctx);
-        let mut zones = vec![FocusRegion::Find, FocusRegion::In];
+        let mut zones = vec![FocusRegion::FileName, FocusRegion::Find, FocusRegion::In];
         if self.filters_open {
             zones.push(FocusRegion::Filters);
         }
@@ -1042,7 +1058,7 @@ impl UltimateSearchApp {
                 zones[(index + 1) % zones.len()]
             }
         } else if backward {
-            *zones.last().unwrap_or(&FocusRegion::Find)
+            *zones.last().unwrap_or(&FocusRegion::FileName)
         } else {
             zones[0]
         };
@@ -1121,7 +1137,7 @@ impl UltimateSearchApp {
             self.request_input_focus(FocusField::Find, FocusPlacement::Keep);
         } else {
             self.filters_open = true;
-            self.request_input_focus(FocusField::FileName, FocusPlacement::SelectAll);
+            self.request_input_focus(FocusField::Include, FocusPlacement::SelectAll);
         }
     }
 
@@ -1241,6 +1257,7 @@ impl UltimateSearchApp {
         let focused = ctx.memory(|memory| memory.focused());
         if focused == Some(widgets::text_field_id("find"))
             || focused == Some(widgets::text_field_id("root"))
+            || focused == Some(widgets::text_field_id("file_name"))
         {
             return;
         }
@@ -2342,6 +2359,13 @@ impl UltimateSearchApp {
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.spacing_mut().item_spacing.x = SPACE_1;
+                        let shortcuts = widgets::menu_bar_item(ui, "Shortcuts", &palette)
+                            .on_hover_text("Open the keyboard shortcut reference (F1)");
+                        if widgets::activated(ui, &shortcuts) {
+                            self.focus_restore_pending = None;
+                            self.shortcuts_return_focus = ctx.memory(|memory| memory.focused());
+                            self.shortcuts_open = true;
+                        }
                         let response = widgets::menu_bar_item(ui, "Preferences", &palette)
                             .on_hover_text("Open preferences (Ctrl+,)");
                         if widgets::activated(ui, &response) {
@@ -2433,7 +2457,7 @@ impl UltimateSearchApp {
                         &[
                             ("Ctrl+F / Ctrl+L", "Focus Find / In"),
                             ("Ctrl+Shift+F", "Open or focus Filters"),
-                            ("F6 / Shift+F6", "Next / previous pane"),
+                            ("F6 / Shift+F6", "Next / previous focus stop"),
                             ("Ctrl+, / F1", "Preferences / shortcuts"),
                             ("Esc", "Back or cancel"),
                         ],
@@ -2478,9 +2502,11 @@ impl UltimateSearchApp {
                 });
                 ui.add_space(SPACE_1);
                 ui.label(
-                    RichText::new("Esc or click outside to close")
-                        .font(widgets::ui_font(FONT_SMALL))
-                        .color(palette.muted),
+                    RichText::new(
+                        "File name is focused at startup · Esc or click outside to close",
+                    )
+                    .font(widgets::ui_font(FONT_SMALL))
+                    .color(palette.muted),
                 );
             });
         if response.should_close() {
@@ -2524,6 +2550,85 @@ impl UltimateSearchApp {
         let field_width = (content_width - field_left_offset - right_of_field).max(120.0);
         let field_height = CONTROL_HEIGHT;
 
+        // File name row. This is the first field and receives focus at startup
+        // so files can be narrowed by name or extension before anything else.
+        let (_, row_rect) = ui.allocate_space(Vec2::new(content_width, CONTROL_HEIGHT));
+        let row_center_y = row_rect.center().y;
+        ui.painter().text(
+            Pos2::new(row_rect.left(), row_center_y),
+            Align2::LEFT_CENTER,
+            "File name",
+            widgets::ui_font(FONT_UI),
+            palette.text,
+        );
+        let file_name_rect = Rect::from_min_size(
+            Pos2::new(row_rect.left() + field_left_offset, row_rect.top()),
+            Vec2::new((content_width - field_left_offset).max(120.0), field_height),
+        );
+        let file_name_response = {
+            let root_field = &self.root;
+            let result_root = self.result_root.as_deref();
+            let history = &self.history;
+            let extensions = &self.suggestions.result_extensions;
+            let live_root_cache = &mut self.suggestions.live_root_cache;
+            let top_level_cache = &mut self.suggestions.top_level_cache;
+            let field_state = &mut self.suggestions.file_name_field;
+            let file_name = &mut self.file_name;
+            let mut candidate = |value: &str, gained: bool| {
+                // An empty File name field has nothing to complete; Tab moves
+                // on to Find instead of accepting a remembered suggestion.
+                if value.trim().is_empty() {
+                    return None;
+                }
+                let live = live_file_glob_candidates(
+                    root_field,
+                    result_root,
+                    extensions,
+                    live_root_cache,
+                    top_level_cache,
+                    gained,
+                );
+                suggestions::suggest_glob(
+                    value,
+                    history.entries(HistoryField::FileName),
+                    &live,
+                    false,
+                )
+            };
+            widgets::text_field(
+                ui,
+                file_name_rect,
+                widgets::text_field_id("file_name"),
+                file_name,
+                "*.rs; utils",
+                &palette,
+                field_state,
+                &mut candidate,
+            )
+        };
+        let file_name_chars = self.file_name.chars().count();
+        self.apply_focus_request(
+            ui,
+            &file_name_response,
+            FocusField::FileName,
+            file_name_chars,
+        );
+        if file_name_response.has_focus() {
+            self.focus_region = FocusRegion::FileName;
+        }
+        let enter = ui.input(|input| input.key_pressed(Key::Enter));
+        if (file_name_response.has_focus() || file_name_response.lost_focus()) && enter {
+            // egui's single-line edit finishes input on Enter. Enter is an app
+            // command here, so keep the field's focus and the documented
+            // Enter -> Down keyboard flow intact.
+            file_name_response.request_focus();
+            if self.pattern.is_empty() {
+                actions.commit_root = true;
+            } else {
+                actions.start_search = true;
+            }
+        }
+
         // Find row.
         let (_, row_rect) = ui.allocate_space(Vec2::new(content_width, CONTROL_HEIGHT));
         let row_center_y = row_rect.center().y;
@@ -2563,6 +2668,7 @@ impl UltimateSearchApp {
         }
         let enter = ui.input(|input| input.key_pressed(Key::Enter));
         if (find_response.has_focus() || find_response.lost_focus()) && enter {
+            find_response.request_focus();
             actions.start_search = true;
         }
 
@@ -2622,7 +2728,7 @@ impl UltimateSearchApp {
             search_role,
             true,
             &palette,
-            Some("Start a search (Enter in Find or In)"),
+            Some("Start a search (Enter in File name, Find, or In)"),
         );
         if widgets::activated(ui, &search_response) {
             actions.start_search = true;
@@ -2729,6 +2835,7 @@ impl UltimateSearchApp {
         }
         let enter = ui.input(|input| input.key_pressed(Key::Enter));
         if (location_response.has_focus() || location_response.lost_focus()) && enter {
+            location_response.request_focus();
             if self.pattern.is_empty() {
                 actions.commit_root = true;
             } else {
@@ -2745,7 +2852,9 @@ impl UltimateSearchApp {
             && !self.preferences_open
             && !self.shortcuts_open
             && self.has_visible_list()
-            && (find_response.has_focus() || location_response.has_focus())
+            && (file_name_response.has_focus()
+                || find_response.has_focus()
+                || location_response.has_focus())
         {
             // Consume the handoff key, or the list would receive the same
             // Down and immediately advance past the row it just selected.
@@ -2931,71 +3040,12 @@ impl UltimateSearchApp {
         let field_width = (column_width - FILTER_LABEL_WIDTH - SPACE_2).max(80.0);
         let right_column_left = column_width + SPACE_4;
 
-        // Row 1: File name and Include.
+        // Row 1: Include and Exclude.
         let row_rect = Rect::from_min_size(inner.min, Vec2::new(inner_width, CONTROL_HEIGHT));
         let row_center_y = row_rect.center().y;
         let label_font = widgets::ui_font(FONT_SMALL);
         ui.painter().text(
             Pos2::new(row_rect.left(), row_center_y),
-            Align2::LEFT_CENTER,
-            "File name",
-            label_font.clone(),
-            palette.muted,
-        );
-        let file_name_rect = Rect::from_min_size(
-            Pos2::new(
-                row_rect.left() + FILTER_LABEL_WIDTH + SPACE_2,
-                row_rect.top(),
-            ),
-            Vec2::new(field_width, CONTROL_HEIGHT),
-        );
-        let file_name_response = {
-            let root_field = &self.root;
-            let result_root = self.result_root.as_deref();
-            let history = &self.history;
-            let extensions = &self.suggestions.result_extensions;
-            let live_root_cache = &mut self.suggestions.live_root_cache;
-            let top_level_cache = &mut self.suggestions.top_level_cache;
-            let field_state = &mut self.suggestions.file_name_field;
-            let file_name = &mut self.file_name;
-            let mut candidate = |value: &str, gained: bool| {
-                let live = live_file_glob_candidates(
-                    root_field,
-                    result_root,
-                    extensions,
-                    live_root_cache,
-                    top_level_cache,
-                    gained,
-                );
-                suggestions::suggest_glob(
-                    value,
-                    history.entries(HistoryField::FileName),
-                    &live,
-                    false,
-                )
-            };
-            widgets::text_field(
-                ui,
-                file_name_rect,
-                widgets::text_field_id("file_name"),
-                file_name,
-                "*.rs; utils",
-                palette,
-                field_state,
-                &mut candidate,
-            )
-        };
-        let file_name_chars = self.file_name.chars().count();
-        self.apply_focus_request(
-            ui,
-            &file_name_response,
-            FocusField::FileName,
-            file_name_chars,
-        );
-
-        let include_label_left = row_rect.left() + right_column_left;
-        ui.painter().text(
-            Pos2::new(include_label_left, row_center_y),
             Align2::LEFT_CENTER,
             "Include",
             label_font.clone(),
@@ -3003,7 +3053,7 @@ impl UltimateSearchApp {
         );
         let include_rect = Rect::from_min_size(
             Pos2::new(
-                include_label_left + FILTER_LABEL_WIDTH + SPACE_2,
+                row_rect.left() + FILTER_LABEL_WIDTH + SPACE_2,
                 row_rect.top(),
             ),
             Vec2::new(field_width, CONTROL_HEIGHT),
@@ -3045,14 +3095,12 @@ impl UltimateSearchApp {
             )
         };
 
-        // Row 2: Exclude and Fuzzy file names.
-        let row_rect = Rect::from_min_size(
-            Pos2::new(inner.left(), row_rect.bottom() + SPACE_2),
-            Vec2::new(inner_width, CONTROL_HEIGHT),
-        );
-        let row_center_y = row_rect.center().y;
+        let include_chars = self.include_globs.chars().count();
+        self.apply_focus_request(ui, &include_response, FocusField::Include, include_chars);
+
+        let exclude_label_left = row_rect.left() + right_column_left;
         ui.painter().text(
-            Pos2::new(row_rect.left(), row_center_y),
+            Pos2::new(exclude_label_left, row_center_y),
             Align2::LEFT_CENTER,
             "Exclude",
             label_font.clone(),
@@ -3060,7 +3108,7 @@ impl UltimateSearchApp {
         );
         let exclude_rect = Rect::from_min_size(
             Pos2::new(
-                row_rect.left() + FILTER_LABEL_WIDTH + SPACE_2,
+                exclude_label_left + FILTER_LABEL_WIDTH + SPACE_2,
                 row_rect.top(),
             ),
             Vec2::new(field_width, CONTROL_HEIGHT),
@@ -3100,14 +3148,17 @@ impl UltimateSearchApp {
             )
         };
 
-        let fuzzy_width = widgets::chip_width(ui, "Fuzzy file names");
-        let fuzzy_rect = Rect::from_min_size(
-            Pos2::new(
-                row_rect.left() + right_column_left + FILTER_LABEL_WIDTH + SPACE_2,
-                row_center_y - CHIP_HEIGHT * 0.5,
-            ),
-            Vec2::new(fuzzy_width, CHIP_HEIGHT),
+        // Row 2: file-name and scope toggles, then the resolved editor.
+        let row_rect = Rect::from_min_size(
+            Pos2::new(inner.left(), row_rect.bottom() + SPACE_2),
+            Vec2::new(inner_width, CHIP_HEIGHT),
         );
+        let mut x = row_rect.left();
+        let chip_top = row_rect.top();
+
+        let fuzzy_width = widgets::chip_width(ui, "Fuzzy file names");
+        let fuzzy_rect =
+            Rect::from_min_size(Pos2::new(x, chip_top), Vec2::new(fuzzy_width, CHIP_HEIGHT));
         let fuzzy_response = widgets::toggle_chip(
             ui,
             fuzzy_rect,
@@ -3120,14 +3171,7 @@ impl UltimateSearchApp {
         if widgets::activated(ui, &fuzzy_response) {
             self.fuzzy_file_names = !self.fuzzy_file_names;
         }
-
-        // Row 3: two quiet toggles and the detected editor.
-        let row_rect = Rect::from_min_size(
-            Pos2::new(inner.left(), row_rect.bottom() + SPACE_2),
-            Vec2::new(inner_width, CHIP_HEIGHT),
-        );
-        let mut x = row_rect.left();
-        let chip_top = row_rect.top();
+        x += fuzzy_width + SPACE_2;
 
         let hidden_width = widgets::chip_width(ui, "Search hidden files");
         let hidden_rect =
@@ -3165,8 +3209,7 @@ impl UltimateSearchApp {
         }
         x += gitignore_width + SPACE_2;
 
-        if file_name_response.has_focus()
-            || include_response.has_focus()
+        if include_response.has_focus()
             || exclude_response.has_focus()
             || fuzzy_response.has_focus()
             || hidden_response.has_focus()
@@ -3214,6 +3257,20 @@ impl UltimateSearchApp {
             let indicator_rect =
                 Rect::from_center_size(Pos2::new(content_left + 7.0, center_y), Vec2::splat(14.0));
             paint_progress_indicator(ui, indicator_rect, palette.accent);
+        }
+
+        // A failed search start must not leave the previous query's summary
+        // looking current. Keep the old results (and their summary) when any
+        // are still visible; only replace the summary for an empty pane.
+        if !active && self.rows.is_empty() && self.error.is_some() {
+            let galley =
+                widgets::truncated_galley(ui, "Search failed", &font, palette.danger, max_width);
+            ui.painter().galley(
+                Pos2::new(text_left, center_y - galley.size().y * 0.5),
+                galley,
+                palette.danger,
+            );
+            return;
         }
 
         let mut prefix = Vec::new();
@@ -3341,22 +3398,32 @@ impl UltimateSearchApp {
         callouts
     }
 
-    fn empty_state_data(&self) -> Option<(String, String)> {
+    fn empty_state_data(&self) -> Option<SearchEmptyState> {
         if self.active.is_some() {
             return None;
+        }
+        // A search that never started outranks any summary left over from the
+        // previous query. Otherwise an invalid pattern after a no-match search
+        // would still claim "No matches" and keep the old summary above it.
+        if self.error.is_some() {
+            return Some(SearchEmptyState {
+                title: "Search could not start".to_string(),
+                detail: "Check the pattern, mode, or folder, then try again.".to_string(),
+                hints: &[("Ctrl+F", "Edit pattern"), ("Ctrl+L", "Folder")],
+            });
         }
         if let Some(summary) = &self.last_summary {
             if summary.hits > 0 {
                 return None;
             }
-            let title = if summary.cancelled {
-                "Search cancelled"
-            } else {
-                "No matches"
-            };
-            let detail = if summary.cancelled {
-                "The search stopped before any matches were found.".to_string()
-            } else if summary.errors > 0 {
+            if summary.cancelled {
+                return Some(SearchEmptyState {
+                    title: "Search cancelled".to_string(),
+                    detail: "The search stopped before any matches were found.".to_string(),
+                    hints: &[("Enter", "Search again"), ("F1", "Shortcuts")],
+                });
+            }
+            let detail = if summary.errors > 0 {
                 format!(
                     "{} files could not be read. Try different text or broaden the search.",
                     format_count(summary.errors)
@@ -3364,18 +3431,27 @@ impl UltimateSearchApp {
             } else {
                 "Try different text or broaden the folder or filters.".to_string()
             };
-            return Some((title.to_string(), detail));
+            return Some(SearchEmptyState {
+                title: "No matches".to_string(),
+                detail,
+                hints: &[("Enter", "Search again"), ("Ctrl+Shift+F", "Filters")],
+            });
         }
-        if self.error.is_some() {
-            return None;
-        }
-        Some((
-            "Find text across a folder".to_string(),
-            "Type a query, choose a folder, then press Enter.".to_string(),
-        ))
+        Some(SearchEmptyState {
+            title: "Find text across a folder".to_string(),
+            detail: "Type a query, choose a folder, then press Enter.".to_string(),
+            hints: &[("Enter", "Search"), ("F1", "Shortcuts")],
+        })
     }
 
-    fn render_empty_state(&self, ui: &mut Ui, palette: &Palette, title: &str, detail: &str) {
+    fn render_empty_state(
+        &self,
+        ui: &mut Ui,
+        palette: &Palette,
+        title: &str,
+        detail: &str,
+        hints: &[(&str, &str)],
+    ) {
         let available_height = ui.available_height().max(0.0);
         ui.allocate_ui_with_layout(
             Vec2::new(ui.available_width(), available_height),
@@ -3400,35 +3476,18 @@ impl UltimateSearchApp {
                     .selectable(false)
                     .wrap(),
                 );
-                ui.add_space(SPACE_4);
-
-                let (_, key_rect) =
-                    ui.allocate_space(Vec2::new(ui.available_width(), KEY_CAP_HEIGHT));
-                widgets::key_hint_row(
-                    ui,
-                    key_rect.center().x,
-                    key_rect.center().y,
-                    &[("Enter", "Search"), ("Esc", "Cancel")],
-                    palette,
-                );
-                ui.add_space(SPACE_3);
-
-                let editor_label = self
-                    .editor
-                    .as_ref()
-                    .map_or("system default", |editor| editor.label.as_str());
-                let editor_response = ui.add(
-                    Label::new(
-                        RichText::new(format!("Open with: {editor_label}"))
-                            .font(widgets::ui_font(FONT_SMALL))
-                            .color(palette.muted),
-                    )
-                    .selectable(false)
-                    .sense(Sense::hover()),
-                );
-                editor_response.on_hover_text(
-                    "Override with [Editor] Command in UltimateSearch.ini next to the app.",
-                );
+                if !hints.is_empty() {
+                    ui.add_space(SPACE_4);
+                    let (_, key_rect) =
+                        ui.allocate_space(Vec2::new(ui.available_width(), KEY_CAP_HEIGHT));
+                    widgets::key_hint_row(
+                        ui,
+                        key_rect.center().x,
+                        key_rect.center().y,
+                        hints,
+                        palette,
+                    );
+                }
             },
         );
     }
@@ -3971,8 +4030,8 @@ impl UltimateSearchApp {
         let active = self.active.is_some();
         if self.rows.is_empty() {
             if !active {
-                if let Some((title, detail)) = self.empty_state_data() {
-                    self.render_empty_state(ui, &palette, &title, &detail);
+                if let Some(state) = self.empty_state_data() {
+                    self.render_empty_state(ui, &palette, &state.title, &state.detail, state.hints);
                 }
             }
             return None;
@@ -4329,8 +4388,14 @@ fn preferences_window(ctx: &Context, open: &mut bool, data: &PreferenceData) -> 
                             }
                         }
                     });
+                // egui's ComboBox does not paint the app's focus ring. Mark the
+                // first keyboard stop explicitly so the dialog's initial focus
+                // is visible, not just functional.
                 if data.focus_initial {
                     combo.response.request_focus();
+                }
+                if data.focus_initial || combo.response.has_focus() {
+                    widgets::paint_focus_ring(ui, combo.response.rect, RADIUS_CONTROL, &palette);
                 }
                 let reload = widgets::sized_button(
                     ui,
@@ -5736,7 +5801,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn browse_list_is_keyboard_navigable_from_find() {
+    fn browse_list_is_keyboard_navigable_from_file_name() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("alpha.txt"), "a").unwrap();
         fs::write(dir.path().join("beta.txt"), "b").unwrap();
@@ -5744,7 +5809,10 @@ mod tests {
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))));
+        assert!(
+            ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))),
+            "File name should be focused at startup"
+        );
         let first = app.browse_entries[0].path.clone();
         let second = app.browse_entries[1].path.clone();
 
@@ -6074,6 +6142,85 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn enter_in_find_starts_search_keeps_focus_and_down_enters_results() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alpha.txt"), "needle\n").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        app.pattern = "needle".to_string();
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F, command)],
+            command,
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))));
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Enter, egui::Modifiers::NONE)],
+        );
+        assert!(
+            ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))),
+            "Enter runs the search but must not drop Find's focus"
+        );
+        wait_for_test_search(&ctx, &mut app, &mut frame);
+        assert!(!app.rows.is_empty());
+        assert!(
+            ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))),
+            "search completion must not move focus"
+        );
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(results_list_id())));
+        assert!(app.selection.is_some());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn error_state_outranks_a_stale_no_match_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        app.browse_mode = false;
+        app.rows.clear();
+        app.active = None;
+        app.last_summary = Some(SearchSummary {
+            files_scanned: 1,
+            files_matched: 0,
+            hits: 0,
+            errors: 0,
+            elapsed: Duration::ZERO,
+            cancelled: false,
+        });
+        app.last_query = Some(QueryDesc {
+            pattern: "old query".to_string(),
+            mode: MatchMode::Literal,
+            case_mode: CaseMode::Smart,
+            whole_word: false,
+        });
+        app.error = Some("Invalid search pattern: unclosed group".to_string());
+
+        let state = app.empty_state_data().expect("error state should render");
+        assert_eq!(state.title, "Search could not start");
+        assert!(state
+            .hints
+            .iter()
+            .any(|(_, action)| *action == "Edit pattern"));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn enter_on_a_result_opens_the_selected_hit() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("alpha.txt"), "needle\n").unwrap();
@@ -6140,7 +6287,7 @@ mod tests {
         );
         assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))));
 
-        for expected in [FocusRegion::In, FocusRegion::List, FocusRegion::Find] {
+        for expected in [FocusRegion::In, FocusRegion::List, FocusRegion::FileName] {
             pump_test_frame(
                 &ctx,
                 &mut app,
@@ -6149,6 +6296,10 @@ mod tests {
             );
             let focused = ctx.memory(|memory| memory.focused());
             match expected {
+                FocusRegion::FileName => {
+                    assert!(ctx
+                        .memory(|memory| { memory.has_focus(widgets::text_field_id("file_name")) }))
+                }
                 FocusRegion::Find => assert!(
                     ctx.memory(|memory| { memory.has_focus(widgets::text_field_id("find")) })
                 ),
@@ -6168,7 +6319,7 @@ mod tests {
             command_shift,
         );
         assert!(app.filters_open);
-        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))));
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("include"))));
 
         pump_test_frame(
             &ctx,
@@ -6189,7 +6340,7 @@ mod tests {
             vec![test_key(Key::F6, shift)],
             shift,
         );
-        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))));
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("include"))));
 
         pump_test_frame_with_modifiers(
             &ctx,
@@ -6273,8 +6424,8 @@ mod tests {
         );
         assert!(app.preferences_open);
         assert!(
-            !ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))),
-            "Preferences should take focus away from Find"
+            !ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))),
+            "Preferences should take focus away from File name"
         );
 
         pump_test_frame(
@@ -6304,7 +6455,7 @@ mod tests {
         // A closing modal layer blocks background focus for one frame; the
         // pending restore lands on the frame after that.
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))));
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))));
 
         pump_test_frame(
             &ctx,
@@ -6322,7 +6473,7 @@ mod tests {
         assert!(!app.shortcuts_open);
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))));
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))));
     }
 
     #[cfg(windows)]
@@ -6375,7 +6526,7 @@ mod tests {
 
         // Click the first named row, which sits below the fixed controls and
         // column header in the 1100x720 layout.
-        let click_pos = Pos2::new(80.0, 246.0);
+        let click_pos = Pos2::new(80.0, 282.0);
         pump_test_frame(
             &ctx,
             &mut app,
@@ -6445,6 +6596,16 @@ mod tests {
         wait_for_test_browse(&ctx, &mut app, &mut frame);
         assert!(app.browse_mode);
 
+        // File name is focused at startup; move to Find before typing the
+        // content query this test clears.
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F, command)],
+            command,
+        );
         pump_test_frame(
             &ctx,
             &mut app,
@@ -6482,7 +6643,7 @@ mod tests {
 
         // A search submit surrenders the field's focus; click back into Find
         // before clearing the query, as a user would.
-        let find_pos = Pos2::new(300.0, 52.0);
+        let find_pos = Pos2::new(300.0, 88.0);
         pump_test_frame(
             &ctx,
             &mut app,
@@ -6573,7 +6734,7 @@ mod tests {
         assert_eq!(app.browse_sort.column, BrowseColumn::Modified);
         assert!(app.browse_sort.descending);
 
-        let header_pos = Pos2::new(30.0, 219.0);
+        let header_pos = Pos2::new(30.0, 255.0);
         pump_test_frame(
             &ctx,
             &mut app,
@@ -6602,6 +6763,68 @@ mod tests {
             .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, vec!["file2.txt", "file10.txt"]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tab_in_empty_file_name_moves_focus_to_find() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alpha.txt"), "a").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        app.history.record(HistoryField::FileName, "*.rs");
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))));
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Tab, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(app.file_name, "", "Tab must not accept a suggestion");
+        assert!(
+            ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))),
+            "Tab in an empty File name field should focus Find"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn file_name_default_focus_filters_browse_without_opening_filters() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alpha.rs"), "a").unwrap();
+        fs::write(dir.path().join("beta.txt"), "b").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        assert!(!app.filters_open);
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))));
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![egui::Event::Text("*.rs".to_string())],
+        );
+        assert_eq!(app.file_name, "*.rs");
+        assert!(!app.filters_open);
+        std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
+        for _ in 0..400 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let names: Vec<&str> = app
+            .browse_entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["alpha.rs"]);
     }
 
     #[cfg(windows)]
