@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -35,6 +35,13 @@ const MAX_MESSAGES_PER_FRAME: usize = 512;
 /// Idle refresh cadence for the animated progress indicator (~30 Hz). Worker
 /// wakeups and user input still trigger earlier frames when needed.
 const PROGRESS_REPAINT_INTERVAL: Duration = Duration::from_millis(33);
+/// Extra display columns laid out beyond the viewport to absorb glyph-width
+/// variation without making layout cost depend on the full line length.
+const RESULT_LINE_TRIM_OVERSHOOT: usize = 8;
+/// Upper bound on cached result-line galleys. Entries are evicted in insertion
+/// order so memory stays proportional to the visible working set, not to the
+/// number or length of lines in the result set.
+const RESULT_LINE_CACHE_LIMIT: usize = 256;
 const BROWSE_FILTER_DEBOUNCE_MS: u64 = 180;
 const BROWSE_ROW_HEIGHT: f32 = 28.0;
 const BROWSE_HEADER_HEIGHT: f32 = 26.0;
@@ -389,6 +396,91 @@ struct BrowseListAction {
     scroll_to: Option<usize>,
 }
 
+/// Identity and style inputs for one rendered result line. The text/span
+/// addresses identify immutable line content for as long as its result is
+/// retained; [`ResultLineCache`] is cleared whenever results are replaced.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LineLayoutKey {
+    text_addr: usize,
+    text_len: usize,
+    spans_addr: usize,
+    spans_len: usize,
+    font_size_bits: u32,
+    font_family: FontFamily,
+    text_color: Color32,
+    match_color: Color32,
+    match_bg: Color32,
+    max_columns: usize,
+}
+
+impl LineLayoutKey {
+    fn new(
+        line: &ResultLine,
+        font: &FontId,
+        text_color: Color32,
+        match_color: Color32,
+        match_bg: Color32,
+        max_columns: usize,
+    ) -> Self {
+        Self {
+            text_addr: line.text.as_ptr() as usize,
+            text_len: line.text.len(),
+            spans_addr: if line.spans.is_empty() {
+                0
+            } else {
+                line.spans.as_ptr() as usize
+            },
+            spans_len: line.spans.len(),
+            font_size_bits: font.size.to_bits(),
+            font_family: font.family.clone(),
+            text_color,
+            match_color,
+            match_bg,
+            max_columns,
+        }
+    }
+}
+
+/// Bounded FIFO cache of viewport-sized result-line galleys. The key includes
+/// the line content identity, font, palette colors, and viewport budget.
+struct ResultLineCache {
+    entries: HashMap<LineLayoutKey, Arc<egui::Galley>>,
+    order: VecDeque<LineLayoutKey>,
+}
+
+impl ResultLineCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+
+    fn galley(
+        &mut self,
+        key: LineLayoutKey,
+        build: impl FnOnce() -> Arc<egui::Galley>,
+    ) -> Arc<egui::Galley> {
+        if let Some(galley) = self.entries.get(&key) {
+            return galley.clone();
+        }
+        let galley = build();
+        if self.entries.len() >= RESULT_LINE_CACHE_LIMIT {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            }
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, galley.clone());
+        galley
+    }
+}
+
 #[derive(Default)]
 struct ListKeyInput {
     up: bool,
@@ -554,6 +646,7 @@ pub struct UltimateSearchApp {
     /// does not have to scan the whole result set on every keypress.
     selection_row: Option<usize>,
     cache: Arc<FileCache>,
+    result_line_cache: ResultLineCache,
     active: Option<ActiveSearch>,
     last_summary: Option<SearchSummary>,
     last_query: Option<QueryDesc>,
@@ -685,6 +778,7 @@ impl UltimateSearchApp {
             selection: None,
             selection_row: None,
             cache: Arc::new(FileCache::new(50_000)),
+            result_line_cache: ResultLineCache::new(),
             active: None,
             last_summary: None,
             last_query: None,
@@ -1303,6 +1397,7 @@ impl UltimateSearchApp {
         self.files.clear();
         self.folded.clear();
         self.rows.clear();
+        self.result_line_cache.clear();
         self.suggestions.result_extensions.clear();
         self.result_root = Some(result_root);
         self.selection = None;
@@ -1585,6 +1680,7 @@ impl UltimateSearchApp {
         self.files.clear();
         self.folded.clear();
         self.rows.clear();
+        self.result_line_cache.clear();
         self.selection = None;
         self.selection_row = None;
         self.result_root = None;
@@ -3937,6 +4033,7 @@ impl UltimateSearchApp {
         let files = &self.files;
         let folded = &self.folded;
         let rows = &self.rows;
+        let line_cache = &mut self.result_line_cache;
         let root = self.result_root.as_deref();
         let mut selection = self.selection;
         let mut selection_row = self.selection_row;
@@ -3981,6 +4078,7 @@ impl UltimateSearchApp {
                             gutter_width,
                             char_width,
                             max_digits,
+                            line_cache,
                             &mut selection,
                             &mut selection_row,
                             &mut open_request,
@@ -4886,6 +4984,7 @@ fn paint_result_row(
     gutter_width: f32,
     char_width: f32,
     max_digits: usize,
+    line_cache: &mut ResultLineCache,
     selection: &mut Option<Selection>,
     selection_row: &mut Option<usize>,
     open_request: &mut Option<Selection>,
@@ -5060,25 +5159,44 @@ fn paint_result_row(
                                 );
                             }
 
-                            let (display, spans) = expand_tabs(&line.text, &line.spans, 4);
                             let text_color = if line.is_match {
                                 palette.text
                             } else {
                                 palette.context_text
                             };
-                            let job = code_layout_job(
-                                &display,
-                                &spans,
-                                code_font,
-                                text_color,
-                                palette.match_fg,
-                                palette.match_bg,
+                            let text_left =
+                                rect.left() + RESULT_SIDE_PAD + gutter_width + GUTTER_TEXT_GAP;
+                            let max_text_width =
+                                (rect.right() - RESULT_SIDE_PAD - text_left).max(0.0);
+                            let max_columns = result_line_column_budget(max_text_width, char_width);
+                            let galley = line_cache.galley(
+                                LineLayoutKey::new(
+                                    line,
+                                    code_font,
+                                    text_color,
+                                    palette.match_fg,
+                                    palette.match_bg,
+                                    max_columns,
+                                ),
+                                || {
+                                    let (display, spans) = prepare_line_display(
+                                        &line.text,
+                                        &line.spans,
+                                        4,
+                                        max_columns,
+                                    );
+                                    let job = code_layout_job(
+                                        &display,
+                                        &spans,
+                                        code_font,
+                                        text_color,
+                                        palette.match_fg,
+                                        palette.match_bg,
+                                    );
+                                    ui.fonts(|fonts| fonts.layout_job(job))
+                                },
                             );
-                            let galley = ui.fonts(|fonts| fonts.layout_job(job));
-                            let text_pos = Pos2::new(
-                                rect.left() + RESULT_SIDE_PAD + gutter_width + GUTTER_TEXT_GAP,
-                                center_y - galley.size().y * 0.5,
-                            );
+                            let text_pos = Pos2::new(text_left, center_y - galley.size().y * 0.5);
                             ui.painter().galley(text_pos, galley, text_color);
                         }
                     }
@@ -5104,16 +5222,59 @@ fn paint_result_row(
     });
 }
 
-fn expand_tabs(
+/// Convert one display column budget to a bound on layout work. The budget is
+/// the viewport width in monospace cells plus a small overshoot so glyph-width
+/// variation does not cause premature trimming.
+fn result_line_column_budget(max_width: f32, char_width: f32) -> usize {
+    if !char_width.is_finite() || char_width <= 0.0 {
+        return 512;
+    }
+    let visible = (max_width.max(0.0) / char_width).ceil();
+    let visible = if visible.is_finite() {
+        visible.max(0.0) as usize
+    } else {
+        0
+    };
+    visible.saturating_add(RESULT_LINE_TRIM_OVERSHOOT)
+}
+
+/// Prepare a result line for layout without expanding more of it than the
+/// viewport can show.
+///
+/// The returned text has tabs expanded using columns counted from the start of
+/// the original line, is cut after at most `max_columns` display columns (plus
+/// any expansion needed to finish the last consumed character), and gains an
+/// ellipsis when the original line continues. Match spans are clipped to the
+/// kept prefix and remapped into the returned text. When the kept prefix has no
+/// tabs, the byte-to-column map is not allocated at all.
+fn prepare_line_display(
     text: &str,
     spans: &[std::ops::Range<usize>],
     tab_width: usize,
+    max_columns: usize,
 ) -> (String, Vec<std::ops::Range<usize>>) {
-    let mut out = String::with_capacity(text.len());
-    let mut map = vec![0usize; text.len() + 1];
+    let tab_width = tab_width.max(1);
+    let capacity = text
+        .len()
+        .min(max_columns.saturating_mul(4).saturating_add(tab_width));
+    let mut out = String::with_capacity(capacity);
     let mut column = 0usize;
+    let mut consumed_end = 0usize;
+    let mut truncated = false;
+    // Byte-boundary map from the original line into `out`. It is created lazily
+    // at the first tab because everything before then maps byte-for-byte, and
+    // it only ever covers the kept prefix.
+    let mut byte_map: Option<Vec<usize>> = None;
+
     for (index, ch) in text.char_indices() {
-        map[index] = out.len();
+        if column >= max_columns {
+            truncated = true;
+            break;
+        }
+        if ch == '\t' && byte_map.is_none() {
+            byte_map = Some((0..=index).collect());
+        }
+        let out_start = out.len();
         match ch {
             '\t' => {
                 let spaces = tab_width - (column % tab_width);
@@ -5131,16 +5292,38 @@ fn expand_tabs(
                 column += 1;
             }
         }
-        map[index + ch.len_utf8()] = out.len();
+        let out_end = out.len();
+        if let Some(map) = byte_map.as_mut() {
+            let start = index + 1;
+            let end = index + ch.len_utf8();
+            for _ in start..end {
+                map.push(out_start);
+            }
+            map.push(out_end);
+        }
+        consumed_end = index + ch.len_utf8();
     }
-    map[text.len()] = out.len();
+    if truncated {
+        out.push('…');
+    }
 
     let mut mapped = Vec::with_capacity(spans.len());
-    for span in spans {
-        let start = *map.get(span.start).unwrap_or(&out.len());
-        let end = *map.get(span.end).unwrap_or(&out.len());
-        if start < end {
-            mapped.push(start..end);
+    let kept = consumed_end;
+    if let Some(map) = byte_map {
+        for span in spans {
+            let start = map[span.start.min(kept)];
+            let end = map[span.end.min(kept)];
+            if start < end {
+                mapped.push(start..end);
+            }
+        }
+    } else {
+        for span in spans {
+            let start = span.start.min(kept);
+            let end = span.end.min(kept);
+            if start < end {
+                mapped.push(start..end);
+            }
         }
     }
     (out, mapped)
@@ -5229,14 +5412,29 @@ mod tests {
     #[test]
     fn tab_expansion_remaps_match_spans() {
         let spans: Vec<_> = std::iter::once(1..7).collect();
-        let (display, mapped) = expand_tabs("\tneedle", &spans, 4);
+        let (display, mapped) = prepare_line_display("\tneedle", &spans, 4, usize::MAX);
         assert_eq!(display, "    needle");
         assert_eq!(mapped, vec![4..10]);
 
         let spans: Vec<_> = std::iter::once(3..9).collect();
-        let (display, mapped) = expand_tabs("ab\tneedle", &spans, 4);
+        let (display, mapped) = prepare_line_display("ab\tneedle", &spans, 4, usize::MAX);
         assert_eq!(display, "ab  needle");
         assert_eq!(mapped, vec![4..10]);
+    }
+
+    #[test]
+    fn long_lines_trim_to_column_budget_and_clip_spans() {
+        let (display, mapped) = prepare_line_display("0123456789abcdef", &[8..14], 4, 10);
+        assert_eq!(display, "0123456789…");
+        assert_eq!(mapped, vec![8..10]);
+
+        let (display, mapped) = prepare_line_display("\tABCDEFGHIJ", &[1..6], 4, 8);
+        assert_eq!(display, "    ABCD…");
+        assert_eq!(mapped, vec![4..8]);
+
+        let (display, mapped) = prepare_line_display("abcdef", &[1..3], 4, 6);
+        assert_eq!(display, "abcdef");
+        assert_eq!(mapped, vec![1..3]);
     }
 
     #[test]
