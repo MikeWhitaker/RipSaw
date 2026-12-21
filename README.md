@@ -1,6 +1,7 @@
 # RipSaw
 
-RipSaw is a Windows text-search window with a Sublime-style,
+
+RipSaw is a 100% - AI - generated windows text-search window with a Sublime-style,
 grouped result pane, plus a 64-bit Total Commander content plugin named
 `rg_tc`. Both are backed by one Rust search core built on `grep-regex`,
 `grep-searcher`, and `ignore`. No `rg.exe` subprocess is involved.
