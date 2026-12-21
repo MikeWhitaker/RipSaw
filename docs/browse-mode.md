@@ -41,8 +41,10 @@ right.
   categories are Folder, Code, Document, Image, Media, Archive, Data,
   Executable, and Other. The icon shape and chip text carry the same meaning
   without relying on colour.
-- The Exclude binary files filter still applies before rows are shown; clearing
-  it reveals binary-extension items such as images, archives, and executables.
+- Binary files remain visible when Exclude binary files is on, but are drawn
+  dimmed to signal that they are outside search scope. Their rows cannot be
+  selected or opened until the filter is cleared; then they look and behave
+  like ordinary files. Search always skips excluded binary files.
 - The default sort is Modified newest-first. A newly selected column uses its
   natural direction: Name and Type ascending, Modified descending, Size
   descending.
@@ -87,6 +89,8 @@ Browse is a scope preview, so every existing filter applies:
   and Exclude stay in the Filters panel. All three glob filters filter
   **files only**. Folders remain visible so the user can always drill into
   them.
+- Excluded binary files are the one deliberate exception to file filtering:
+  they stay listed but are dimmed and unavailable for selection or opening.
 - Text-like filter changes (File name, Include, Exclude) update the listing
   live after a short pause. Hidden/gitignore, fuzzy-file-name, and case-mode
   changes apply immediately.

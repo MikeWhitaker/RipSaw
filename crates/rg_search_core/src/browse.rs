@@ -28,7 +28,9 @@ pub struct BrowseOptions {
     pub exclude_globs: String,
     pub search_hidden: bool,
     pub respect_gitignore: bool,
-    /// Hide files classified as binary by the shared desktop filter.
+    /// Whether the desktop search filter excludes binary files. The listing
+    /// still returns binary files (marked by [`BrowseEntry::binary`]) so the UI
+    /// can show them dimmed and non-selectable; only content search skips them.
     pub exclude_binary: bool,
     /// Case mode used by fuzzy file-name matching, matching search behavior.
     pub case_mode: CaseMode,
@@ -40,6 +42,9 @@ pub struct BrowseEntry {
     pub path: PathBuf,
     pub name: String,
     pub is_dir: bool,
+    /// True when the shared desktop filter classifies this file as binary.
+    /// Folders are never marked binary.
+    pub binary: bool,
     pub modified: Option<SystemTime>,
     /// `None` for directories; no folder sizes are computed.
     pub size: Option<u64>,
@@ -60,7 +65,6 @@ pub struct BrowsePlan {
     file_name_filter: FileNameFilter,
     search_hidden: bool,
     respect_gitignore: bool,
-    exclude_binary: bool,
 }
 
 impl BrowsePlan {
@@ -94,7 +98,6 @@ impl BrowsePlan {
             file_name_filter,
             search_hidden: options.search_hidden,
             respect_gitignore: options.respect_gitignore,
-            exclude_binary: options.exclude_binary,
         })
     }
 
@@ -137,6 +140,7 @@ impl BrowsePlan {
 
             let path = entry.path();
             let file_name = entry.file_name().to_string_lossy().into_owned();
+            let mut binary = false;
             if !is_dir {
                 if let Some(overrides) = &self.overrides {
                     if overrides.matched(path, false).is_ignore() {
@@ -147,9 +151,9 @@ impl BrowsePlan {
                 if !self.file_name_filter.matches(relative, &file_name) {
                     continue;
                 }
-                if self.exclude_binary && is_binary_file(path) {
-                    continue;
-                }
+                // Binary files stay in the listing so the UI can present them
+                // as dimmed, non-selectable rows instead of hiding them.
+                binary = is_binary_file(path);
             }
 
             let metadata = match entry.metadata() {
@@ -163,6 +167,7 @@ impl BrowsePlan {
                 path: path.to_path_buf(),
                 name: file_name,
                 is_dir,
+                binary,
                 modified: metadata.modified().ok(),
                 size: (!is_dir).then_some(metadata.len()),
             });
@@ -249,7 +254,7 @@ mod tests {
     }
 
     #[test]
-    fn binary_filter_hides_binary_files_but_keeps_folders() {
+    fn binary_filter_marks_binary_files_without_hiding_them() {
         let dir = tempfile::tempdir().unwrap();
         write(&dir.path().join("book.pdf"), "%PDF-1.7 with no NUL");
         write(&dir.path().join("notes.txt"), "plain text");
@@ -258,8 +263,43 @@ mod tests {
 
         let mut opts = options(dir.path());
         opts.exclude_binary = true;
+        let listing = BrowsePlan::new(opts.clone())
+            .unwrap()
+            .list(&AtomicBool::new(false));
+        assert_eq!(
+            names(&listing),
+            vec!["blob", "book.pdf", "notes.txt", "sub"]
+        );
+        let binary = |name: &str| {
+            listing
+                .entries
+                .iter()
+                .find(|entry| entry.name == name)
+                .unwrap()
+                .binary
+        };
+        assert!(binary("blob"), "NUL-sniffed binary should be marked");
+        assert!(
+            binary("book.pdf"),
+            "known binary extension should be marked"
+        );
+        assert!(!binary("notes.txt"));
+        assert!(!binary("sub"), "folders are never binary");
+
+        opts.exclude_binary = false;
         let listing = BrowsePlan::new(opts).unwrap().list(&AtomicBool::new(false));
-        assert_eq!(names(&listing), vec!["notes.txt", "sub"]);
+        assert_eq!(
+            names(&listing),
+            vec!["blob", "book.pdf", "notes.txt", "sub"]
+        );
+        assert!(
+            listing
+                .entries
+                .iter()
+                .find(|entry| entry.name == "book.pdf")
+                .unwrap()
+                .binary
+        );
     }
 
     #[test]

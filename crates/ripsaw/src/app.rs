@@ -473,6 +473,88 @@ struct BrowseListAction {
     scroll_to: Option<usize>,
 }
 
+/// Binary files stay visible in Browse, but are presented as unavailable while
+/// the Exclude binary files filter keeps them out of search scope.
+fn browse_entry_disabled(entry: &BrowseEntry, exclude_binary: bool) -> bool {
+    exclude_binary && entry.binary
+}
+
+fn first_selectable_browse_index(entries: &[BrowseEntry], exclude_binary: bool) -> Option<usize> {
+    entries
+        .iter()
+        .position(|entry| !browse_entry_disabled(entry, exclude_binary))
+}
+
+fn last_selectable_browse_index(entries: &[BrowseEntry], exclude_binary: bool) -> Option<usize> {
+    entries
+        .iter()
+        .rposition(|entry| !browse_entry_disabled(entry, exclude_binary))
+}
+
+fn next_selectable_browse_index(
+    entries: &[BrowseEntry],
+    from: usize,
+    exclude_binary: bool,
+) -> Option<usize> {
+    entries
+        .iter()
+        .enumerate()
+        .skip(from.saturating_add(1))
+        .find_map(|(index, entry)| (!browse_entry_disabled(entry, exclude_binary)).then_some(index))
+}
+
+fn previous_selectable_browse_index(
+    entries: &[BrowseEntry],
+    from: usize,
+    exclude_binary: bool,
+) -> Option<usize> {
+    entries[..from.min(entries.len())]
+        .iter()
+        .rposition(|entry| !browse_entry_disabled(entry, exclude_binary))
+}
+
+fn step_selectable_browse_index(
+    entries: &[BrowseEntry],
+    from: usize,
+    steps: usize,
+    forward: bool,
+    exclude_binary: bool,
+) -> usize {
+    let mut current = from;
+    for _ in 0..steps {
+        let next = if forward {
+            next_selectable_browse_index(entries, current, exclude_binary)
+        } else {
+            previous_selectable_browse_index(entries, current, exclude_binary)
+        };
+        match next {
+            Some(index) => current = index,
+            None => break,
+        }
+    }
+    current
+}
+
+fn nearest_selectable_browse_index(
+    entries: &[BrowseEntry],
+    preferred: usize,
+    exclude_binary: bool,
+) -> Option<usize> {
+    if entries.is_empty() {
+        return None;
+    }
+    let start = preferred.min(entries.len() - 1);
+    entries[start..]
+        .iter()
+        .position(|entry| !browse_entry_disabled(entry, exclude_binary))
+        .map(|offset| start + offset)
+        .or_else(|| {
+            entries[..start]
+                .iter()
+                .rposition(|entry| !browse_entry_disabled(entry, exclude_binary))
+        })
+}
+
 /// Identity and style inputs for one rendered result line. The text/span
 /// addresses identify immutable line content for as long as its result is
 /// retained; [`ResultLineCache`] is cleared whenever results are replaced.
@@ -2033,18 +2115,19 @@ impl RipSawApp {
         self.browse_loaded = true;
         self.sort_browse_entries();
         if let Some(selected) = &self.browse_selection {
-            if !self
-                .browse_entries
-                .iter()
-                .any(|entry| &entry.path == selected)
-            {
-                self.browse_selection = previous_index.and_then(|index| {
-                    (!self.browse_entries.is_empty()).then(|| {
-                        self.browse_entries[index.min(self.browse_entries.len() - 1)]
-                            .path
-                            .clone()
+            let still_selectable = self.browse_entries.iter().any(|entry| {
+                &entry.path == selected && !browse_entry_disabled(entry, self.exclude_binary)
+            });
+            if !still_selectable {
+                self.browse_selection = previous_index
+                    .and_then(|index| {
+                        nearest_selectable_browse_index(
+                            &self.browse_entries,
+                            index,
+                            self.exclude_binary,
+                        )
                     })
-                });
+                    .map(|index| self.browse_entries[index].path.clone());
             }
         }
     }
@@ -2074,7 +2157,20 @@ impl RipSawApp {
             self.browse_selection = None;
             return;
         };
+        if browse_entry_disabled(&entry, self.exclude_binary) {
+            return;
+        }
         self.activate_browse_path(&entry.path, entry.is_dir);
+    }
+
+    /// Whether the Browse selection currently points at a row that can be
+    /// opened. Binary rows are not openable while they are excluded from search.
+    fn browse_selection_openable(&self) -> bool {
+        self.browse_selection.as_ref().is_some_and(|selected| {
+            self.browse_entries.iter().any(|entry| {
+                &entry.path == selected && !browse_entry_disabled(entry, self.exclude_binary)
+            })
+        })
     }
 
     fn handle_browse_shortcuts(&mut self, ctx: &Context) {
@@ -2174,51 +2270,87 @@ impl RipSawApp {
         if self.browse_entries.is_empty() {
             return action;
         }
-        let mut index = self
-            .browse_selection
-            .as_ref()
-            .and_then(|selected| {
-                self.browse_entries
-                    .iter()
-                    .position(|entry| &entry.path == selected)
+        let exclude_binary = self.exclude_binary;
+        let keys = list_key_input(ui);
+        let mut index = self.browse_selection.as_ref().and_then(|selected| {
+            self.browse_entries.iter().position(|entry| {
+                &entry.path == selected && !browse_entry_disabled(entry, exclude_binary)
             })
-            .unwrap_or(0);
+        });
+        if index.is_none() {
+            index = first_selectable_browse_index(&self.browse_entries, exclude_binary);
+        }
+        let Some(mut index) = index else {
+            // Every row is a binary file excluded from search. Keep the list
+            // useful for typing and backing out even though nothing is
+            // selectable.
+            self.browse_selection = None;
+            if keys.up {
+                self.request_input_focus(FocusField::In, FocusPlacement::Keep);
+            } else if keys.left {
+                action.go_up = true;
+            } else if !keys.text.is_empty() {
+                self.pattern.push_str(&keys.text);
+                self.request_input_focus(FocusField::Find, FocusPlacement::CaretEnd);
+            }
+            return action;
+        };
         if list_gained_focus || self.browse_selection.is_none() {
             action.scroll_to = Some(index);
         }
         self.browse_selection = Some(self.browse_entries[index].path.clone());
 
-        let keys = list_key_input(ui);
         let page = page_rows.max(1);
-        let last = self.browse_entries.len() - 1;
         let mut moved = false;
 
         if keys.up {
-            if index == 0 {
+            if let Some(previous) =
+                previous_selectable_browse_index(&self.browse_entries, index, exclude_binary)
+            {
+                index = previous;
+                moved = true;
+            } else {
                 self.request_input_focus(FocusField::In, FocusPlacement::Keep);
                 return action;
             }
-            index -= 1;
-            moved = true;
         } else if keys.down {
-            if index < last {
-                index += 1;
+            if let Some(next) =
+                next_selectable_browse_index(&self.browse_entries, index, exclude_binary)
+            {
+                index = next;
                 moved = true;
             }
         } else if keys.page_up {
-            let target = index.saturating_sub(page);
+            let target = step_selectable_browse_index(
+                &self.browse_entries,
+                index,
+                page,
+                false,
+                exclude_binary,
+            );
             moved = target != index;
             index = target;
         } else if keys.page_down {
-            let target = (index + page).min(last);
+            let target = step_selectable_browse_index(
+                &self.browse_entries,
+                index,
+                page,
+                true,
+                exclude_binary,
+            );
             moved = target != index;
             index = target;
         } else if keys.home {
-            moved = index != 0;
-            index = 0;
+            if let Some(first) = first_selectable_browse_index(&self.browse_entries, exclude_binary)
+            {
+                moved = first != index;
+                index = first;
+            }
         } else if keys.end {
-            moved = index != last;
-            index = last;
+            if let Some(last) = last_selectable_browse_index(&self.browse_entries, exclude_binary) {
+                moved = last != index;
+                index = last;
+            }
         } else if keys.left {
             action.go_up = true;
             return action;
@@ -2839,7 +2971,7 @@ impl RipSawApp {
             Vec2::new(OPEN_WIDTH, field_height),
         );
         let open_enabled = if self.browse_mode {
-            self.browse_selection.is_some()
+            self.browse_selection_openable()
         } else {
             self.selection.is_some()
         };
@@ -2851,7 +2983,11 @@ impl RipSawApp {
             open_enabled,
             &palette,
             Some(if self.browse_mode {
-                "Open the selected folder or file"
+                if !open_enabled && self.browse_selection.is_some() {
+                    "The selected binary file is excluded from search"
+                } else {
+                    "Open the selected folder or file"
+                }
             } else {
                 "Open the selected hit in your editor"
             }),
@@ -3297,7 +3433,8 @@ impl RipSawApp {
             palette,
             Some(
                 "Skip files with a known binary extension (PDF, images, archives, \
-                 Office documents, executables) or a NUL byte near the start",
+                 Office documents, executables) or a NUL byte near the start when \
+                 searching. Binary files stay visible but dimmed in Browse.",
             ),
         );
         if widgets::activated(ui, &binary_response) {
@@ -4010,6 +4147,7 @@ impl RipSawApp {
         }
 
         let entries = &self.browse_entries;
+        let exclude_binary = self.exclude_binary;
         let mut selection = self.browse_selection.clone();
         let mut row_focus_requested = false;
         let name_font = widgets::ui_font(FONT_UI);
@@ -4039,8 +4177,10 @@ impl RipSawApp {
                             Vec2::new(grid_width, BROWSE_ROW_HEIGHT),
                             Sense::click() - Sense::focusable_noninteractive(),
                         );
-                        let selected = selection.as_deref() == Some(entry.path.as_path());
-                        let hovered = response.hovered();
+                        let disabled = browse_entry_disabled(entry, exclude_binary);
+                        let selected =
+                            !disabled && selection.as_deref() == Some(entry.path.as_path());
+                        let hovered = !disabled && response.hovered();
                         if selected {
                             ui.painter().rect_filled(
                                 rect,
@@ -4067,12 +4207,12 @@ impl RipSawApp {
                             );
                         }
 
-                        if response.clicked() {
+                        if !disabled && response.clicked() {
                             selection = Some(entry.path.clone());
                             row_focus_requested = true;
                             ui.memory_mut(|memory| memory.request_focus(list_focus_id));
                         }
-                        if response.double_clicked() {
+                        if !disabled && response.double_clicked() {
                             selection = Some(entry.path.clone());
                             row_focus_requested = true;
                             ui.memory_mut(|memory| memory.request_focus(list_focus_id));
@@ -4087,10 +4227,18 @@ impl RipSawApp {
                             ),
                             Vec2::splat(BROWSE_ICON_SIZE),
                         );
-                        paint_browse_type_icon(ui.painter(), icon_rect, category, palette);
+                        paint_browse_type_icon(
+                            ui.painter(),
+                            icon_rect,
+                            category,
+                            palette,
+                            disabled,
+                        );
 
                         let name_x = icon_rect.right() + BROWSE_ICON_GAP;
-                        let name_color = if selected || entry.is_dir {
+                        let name_color = if disabled {
+                            palette.disabled_text
+                        } else if selected || entry.is_dir {
                             palette.text_strong
                         } else {
                             palette.text
@@ -4115,14 +4263,19 @@ impl RipSawApp {
                             ),
                             Vec2::new(BROWSE_TYPE_CHIP_WIDTH, BROWSE_TYPE_CHIP_HEIGHT),
                         );
-                        paint_browse_type_chip(ui, type_rect, category, palette);
+                        paint_browse_type_chip(ui, type_rect, category, palette, disabled);
 
+                        let meta_color = if disabled {
+                            palette.disabled_text
+                        } else {
+                            palette.muted
+                        };
                         let modified = format_browse_modified(entry.modified);
                         let modified_galley = widgets::truncated_galley(
                             ui,
                             &modified,
                             &meta_font,
-                            palette.muted,
+                            meta_color,
                             (BROWSE_MODIFIED_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
                         );
                         ui.painter().galley(
@@ -4131,7 +4284,7 @@ impl RipSawApp {
                                 rect.center().y - modified_galley.size().y * 0.5,
                             ),
                             modified_galley,
-                            palette.muted,
+                            meta_color,
                         );
 
                         let size_text = entry
@@ -4142,7 +4295,7 @@ impl RipSawApp {
                             ui,
                             &size_text,
                             &meta_font,
-                            palette.muted,
+                            meta_color,
                             (BROWSE_SIZE_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
                         );
                         ui.painter().galley(
@@ -4151,19 +4304,27 @@ impl RipSawApp {
                                 rect.center().y - size_galley.size().y * 0.5,
                             ),
                             size_galley,
-                            palette.muted,
+                            meta_color,
                         );
 
                         let kind = category.kind_label();
                         response.widget_info(|| {
                             WidgetInfo::labeled(
                                 WidgetType::SelectableLabel,
-                                true,
+                                !disabled,
                                 format!("{}, {kind}", entry.name),
                             )
                         });
-                        response = response.on_hover_text(entry.path.display().to_string());
-                        if response.hovered() {
+                        let tooltip = if disabled {
+                            format!(
+                                "{} — binary file, excluded from search",
+                                entry.path.display()
+                            )
+                        } else {
+                            entry.path.display().to_string()
+                        };
+                        response = response.on_hover_text(tooltip);
+                        if !disabled && response.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                     }
@@ -4981,13 +5142,25 @@ fn file_category(name: &str, is_dir: bool) -> FileCategory {
     }
 }
 
+fn browse_type_tone(category: FileCategory, palette: &Palette, disabled: bool) -> TypeTone {
+    if disabled {
+        TypeTone {
+            fg: palette.disabled_text,
+            bg: palette.disabled_bg,
+        }
+    } else {
+        category.tone(palette)
+    }
+}
+
 fn paint_browse_type_icon(
     painter: &Painter,
     rect: Rect,
     category: FileCategory,
     palette: &Palette,
+    disabled: bool,
 ) {
-    let tone = category.tone(palette);
+    let tone = browse_type_tone(category, palette, disabled);
     painter.rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
 
     if category == FileCategory::Folder {
@@ -5047,8 +5220,14 @@ fn paint_browse_type_icon(
     }
 }
 
-fn paint_browse_type_chip(ui: &Ui, rect: Rect, category: FileCategory, palette: &Palette) {
-    let tone = category.tone(palette);
+fn paint_browse_type_chip(
+    ui: &Ui,
+    rect: Rect,
+    category: FileCategory,
+    palette: &Palette,
+    disabled: bool,
+) {
+    let tone = browse_type_tone(category, palette, disabled);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
     let font = widgets::ui_font(FONT_SMALL);
@@ -5992,6 +6171,7 @@ mod tests {
             path: PathBuf::from(name),
             name: name.to_string(),
             is_dir,
+            binary: false,
             modified: modified_secs.map(|secs| UNIX_EPOCH + Duration::from_secs(secs)),
             size,
         }
@@ -6051,6 +6231,34 @@ mod tests {
         sort_browse_entries(&mut entries, sort);
         let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(names, vec!["File1.txt", "file2.txt", "file10.txt"]);
+    }
+
+    #[test]
+    fn browse_navigation_skips_binary_rows_only_while_excluded() {
+        let mut entries = vec![
+            browse_entry("book.pdf", false, Some(1), Some(10)),
+            browse_entry("notes.txt", false, Some(1), Some(10)),
+            browse_entry("tool.exe", false, Some(1), Some(10)),
+        ];
+        entries[0].binary = true;
+        entries[2].binary = true;
+
+        assert!(browse_entry_disabled(&entries[0], true));
+        assert!(!browse_entry_disabled(&entries[0], false));
+        assert_eq!(first_selectable_browse_index(&entries, true), Some(1));
+        assert_eq!(last_selectable_browse_index(&entries, true), Some(1));
+        assert_eq!(next_selectable_browse_index(&entries, 1, true), None);
+        assert_eq!(previous_selectable_browse_index(&entries, 1, true), None);
+        assert_eq!(nearest_selectable_browse_index(&entries, 0, true), Some(1));
+        assert_eq!(nearest_selectable_browse_index(&entries, 2, true), Some(1));
+
+        assert_eq!(first_selectable_browse_index(&entries, false), Some(0));
+        assert_eq!(last_selectable_browse_index(&entries, false), Some(2));
+        assert_eq!(next_selectable_browse_index(&entries, 1, false), Some(2));
+        assert_eq!(
+            previous_selectable_browse_index(&entries, 1, false),
+            Some(0)
+        );
     }
 
     #[test]
@@ -6305,6 +6513,60 @@ mod tests {
         );
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
         assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("root"))));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn browse_keyboard_skips_excluded_binary_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("book.pdf"), b"%PDF-1.7").unwrap();
+        fs::write(dir.path().join("notes.txt"), "plain text").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        app.browse_sort = BrowseSort {
+            column: BrowseColumn::Name,
+            descending: false,
+        };
+        app.sort_browse_entries();
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+
+        let pdf = app
+            .browse_entries
+            .iter()
+            .find(|entry| entry.name == "book.pdf")
+            .unwrap()
+            .clone();
+        let text = app
+            .browse_entries
+            .iter()
+            .find(|entry| entry.name == "notes.txt")
+            .unwrap()
+            .clone();
+        assert!(pdf.binary);
+        assert!(!text.binary);
+        assert_eq!(app.browse_entries.first().unwrap().name, "book.pdf");
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            app.browse_selection,
+            Some(text.path.clone()),
+            "the excluded binary row must not take the list cursor"
+        );
+        assert!(app.browse_selection_openable());
+
+        app.browse_selection = Some(pdf.path.clone());
+        assert!(!app.browse_selection_openable());
+        app.exclude_binary = false;
+        assert!(
+            app.browse_selection_openable(),
+            "binary rows become selectable when the filter is off"
+        );
     }
 
     #[cfg(windows)]

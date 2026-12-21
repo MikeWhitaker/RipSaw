@@ -224,7 +224,9 @@ on another key if you still want the native dialog.
   when it has a known binary/container extension (for example `.pdf`, images,
   archives, Office documents, or executables) or a NUL byte in its first
   8 KiB. Binary files are skipped before content matching; uncheck the chip
-  to search them. UTF-16 files with a BOM are still treated as text.
+  to search them. In Browse they remain visible but are dimmed and cannot be
+  selected or opened while this filter is on. UTF-16 files with a BOM are
+  still treated as text.
 - **Searching:** press Enter in the Find field, press Enter in File name or In
   when a query is present, or click **Search**. Results stream in as files
   finish. **Cancel** (or Esc) stops the search.
@@ -303,10 +305,12 @@ search would scan.
   commits the new scope.
 - **Filters:** hidden/gitignore rules, Exclude binary files, File name,
   Include, and Exclude all apply. File name is the first field at the top, so
-  name/extension filtering works without opening the Filters panel. File name,
-  glob, and binary filters affect files only; folders remain visible for
-  navigation. Text filters update live after a short pause; hidden, gitignore,
-  binary, fuzzy-file-name, and case changes apply immediately.
+  name/extension filtering works without opening the Filters panel. File name
+  and glob filters affect files only; folders remain visible for navigation.
+  Binary files stay visible but are dimmed and cannot be selected or opened
+  while Exclude binary files is on; with the filter off they are ordinary,
+  searchable rows. Text filters update live after a short pause; hidden,
+  gitignore, binary, fuzzy-file-name, and case changes apply immediately.
 - **Freshness:** the list reloads when the window regains focus, on F5, or with
   **Refresh**. A search refreshes it the next time Browse is shown. Selection is
   preserved where the item still exists.
