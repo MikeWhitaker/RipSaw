@@ -1075,6 +1075,8 @@ impl RipSawApp {
             return;
         }
 
+        self.handle_copy_shortcut(ctx);
+
         let (
             f1,
             f5,
@@ -2310,6 +2312,45 @@ impl RipSawApp {
         }
     }
 
+    /// Ctrl+C with a file list focused puts the full path (folders included) of
+    /// the selected row on the clipboard. egui delivers Ctrl+C as
+    /// `Event::Copy` rather than a `Key::C` press, so it must be matched as an
+    /// event. Text fields keep their own copy behavior: the shortcut only acts
+    /// while a list has focus, and the event is consumed so nothing else also
+    /// copies from the same key press.
+    fn handle_copy_shortcut(&mut self, ctx: &Context) {
+        let copy_pressed = ctx.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Copy))
+        });
+        if !copy_pressed {
+            return;
+        }
+        let focused = ctx.memory(|memory| memory.focused());
+        let path = if self.browse_mode && focused == Some(browse_list_id()) {
+            self.source.selection.clone()
+        } else if self.destination_open && focused == Some(destination_list_id()) {
+            self.destination.selection.clone()
+        } else if !self.browse_mode && focused == Some(results_list_id()) {
+            self.selection
+                .and_then(|selection| self.selection_target(selection))
+                .map(|target| target.path)
+        } else {
+            None
+        };
+        let Some(path) = path else {
+            return;
+        };
+        ctx.copy_text(fileops::display_path(&path));
+        ctx.input_mut(|input| {
+            input
+                .events
+                .retain(|event| !matches!(event, egui::Event::Copy));
+        });
+    }
+
     fn append_file(&mut self, file: Arc<FileSearchResult>) {
         if file.matched_lines == 0 || file.blocks.is_empty() {
             return;
@@ -2701,6 +2742,7 @@ impl RipSawApp {
                                     ("Home / End", "First / last row"),
                                     ("Enter / Space", "Open / fold result header"),
                                     ("Left / Right", "Parent or collapse / expand"),
+                                    ("Ctrl+C", "Copy the selected path"),
                                     ("Type text", "Filter Source / select in Destination"),
                                 ],
                                 &palette,
@@ -6266,15 +6308,15 @@ mod tests {
         app: &mut RipSawApp,
         frame: &mut eframe::Frame,
         events: Vec<egui::Event>,
-    ) {
+    ) -> egui::FullOutput {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1100.0, 720.0))),
             events,
             ..Default::default()
         };
-        let _ = ctx.run(input, |ctx| {
+        ctx.run(input, |ctx| {
             eframe::App::update(app, ctx, frame);
-        });
+        })
     }
 
     #[cfg(windows)]
@@ -6431,6 +6473,84 @@ mod tests {
         );
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
         assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("root"))));
+    }
+
+    #[cfg(windows)]
+    fn copied_texts(output: &egui::FullOutput) -> Vec<String> {
+        output
+            .platform_output
+            .commands
+            .iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ctrl_c_copies_the_selected_browse_row_full_path() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alpha.txt"), "a").unwrap();
+        fs::write(dir.path().join("beta.txt"), "b").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
+        let selected = app
+            .source
+            .selection
+            .clone()
+            .expect("a row should be selected");
+        assert!(selected.starts_with(dir.path()));
+
+        let output = pump_test_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Copy]);
+        assert_eq!(
+            copied_texts(&output),
+            vec![selected.display().to_string()],
+            "Ctrl+C must copy the selected row's full path"
+        );
+
+        // A second Ctrl+C still copies, and the list keeps its selection.
+        let output = pump_test_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Copy]);
+        assert_eq!(copied_texts(&output), vec![selected.display().to_string()]);
+        assert_eq!(app.source.selection, Some(selected));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ctrl_c_copies_the_selected_search_result_full_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let hit = dir.path().join("alpha.txt");
+        fs::write(&hit, "needle here\n").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        app.pattern = "needle".to_string();
+        app.start_search();
+        wait_for_test_search(&ctx, &mut app, &mut frame);
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(results_list_id())));
+        assert!(matches!(app.selection, Some(Selection::Header(_))));
+
+        let output = pump_test_frame(&ctx, &mut app, &mut frame, vec![egui::Event::Copy]);
+        assert_eq!(
+            copied_texts(&output),
+            vec![hit.display().to_string()],
+            "Ctrl+C must copy the selected result file's full path"
+        );
     }
 
     #[cfg(windows)]

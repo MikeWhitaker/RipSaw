@@ -163,6 +163,10 @@ the table, so it never covers a scrollbar.
   reports them as skipped/unsupported; a move across volumes reports a source
   tree containing them as skipped/unsupported. Same-volume renames may move a
   link itself without following it.
+- **Copy path:** **Ctrl+C** with a file pane's list focused copies the selected
+  file or folder's full path (system path plus name) to the clipboard as text.
+  It works in the Source list, the Destination list, and the Source
+  search-results list. Text fields keep their normal Ctrl+C behavior.
 - **Progress:** operations run on a background thread with a modal progress
   dialog showing the current item, item count, byte progress where known, and
   a Cancel button; Esc also cancels. The window stays responsive, and other
@@ -274,9 +278,9 @@ the Destination applies the same filters except File name:
 
 ## Out of scope for the first version
 
-- Multi-selection, delete/rename/new folder, drag and drop, clipboard
-  integration, tabs, undo, Destination search, and persisting pane state across
-  restarts.
+- Multi-selection, delete/rename/new folder, drag and drop, clipboard file
+  operations (copy/paste of the files themselves), tabs, undo, Destination
+  search, and persisting pane state across restarts.
 - Recursive folder trees or a recursive file list.
 - File/folder icons beyond the category tiles and a preview pane.
 - A background filesystem watcher.

@@ -112,6 +112,7 @@ focus-stop path, not the only path. The bottom message bar has no focus stop.
 | `Space` | Toggle fold on a file header; no-op on lines |
 | `Left` | On a line, select its file header. On an expanded header, collapse it. |
 | `Right` | On a collapsed header, expand it. On an expanded header, select its first line. |
+| `Ctrl+C` | Copy the selected row's full path to the clipboard |
 | `Esc` | Cancel a running search first; otherwise return to Find |
 
 ### Browse table
@@ -129,6 +130,7 @@ focus-stop path, not the only path. The bottom message bar has no focus stop.
 | `Alt+Up` | Go to the parent folder |
 | `Ctrl+R` | Refresh the active folder |
 | `Tab` / `Shift+Tab` | Switch the active pane while focus stays on a file list |
+| `Ctrl+C` | Copy the selected row's full path to the clipboard |
 | `F5` / `F6` | Copy / Move the Source selection to the Destination folder |
 | `Esc` | Return to this pane's path control (In for Source, the Destination path field for Destination) |
 

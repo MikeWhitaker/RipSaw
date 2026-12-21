@@ -274,7 +274,9 @@ reference (also available from the top menu bar's **Shortcuts** item and from
   a header, and Right expands a header or selects its first line. In Browse,
   Right/Enter enter a folder and Left goes to the parent. **Ctrl+R** refreshes
   the active folder; Alt+Left/Right/Up navigate the active pane's history.
-  **F5** copies and **F6** moves the Source selection to the Destination folder.
+  **Ctrl+C** copies the full path of the selected row (system path plus file or
+  folder name) to the clipboard. **F5** copies and **F6** moves the Source
+  selection to the Destination folder.
 - **Type to filter/search:** typing a printable character other than Space while
   the results list has focus moves to Find and appends to the query; in Source
   Browse, typing appends to **File name** and filters files and folders (Space
