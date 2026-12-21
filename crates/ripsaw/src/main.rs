@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod file_pane;
+mod fileops;
 mod open;
 #[cfg(feature = "perf-instrument")]
 mod perf;
@@ -9,6 +11,7 @@ mod storage;
 mod suggestions;
 mod theme;
 mod themes;
+mod wake;
 mod widgets;
 
 fn main() -> Result<(), eframe::Error> {

@@ -1,35 +1,34 @@
-use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, VecDeque};
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Align2, Color32, Context, CornerRadius, CursorIcon, EventFilter, FontFamily,
-    FontId, Galley, Id, Key, Label, Layout, Margin, Painter, Pos2, Rect, RichText, ScrollArea,
-    Sense, Shape, Stroke, StrokeKind, TextFormat, Theme, Ui, Vec2, WidgetInfo, WidgetType,
+    FontId, Id, Key, Label, Layout, Margin, Pos2, Rect, RichText, ScrollArea, Sense, Stroke,
+    StrokeKind, TextFormat, Theme, Ui, Vec2, WidgetInfo, WidgetType,
 };
 use rg_search_core::{
-    BrowseEntry, BrowseListing, BrowseOptions, BrowsePlan, CaseMode, ContentOptions, FileCache,
-    FileSearchResult, MatchMode, ResultLine, SearchControl, SearchOptions, SearchPlan,
-    SearchSummary,
+    CaseMode, ContentOptions, FileCache, FileSearchResult, MatchMode, ResultLine, SearchControl,
+    SearchOptions, SearchPlan, SearchSummary,
 };
 
+use crate::file_pane::*;
+use crate::fileops::{self, ConflictChoice, FileOpKind, OperationEvent, OperationPlan};
 use crate::open::{open_with_default, ResolvedEditor};
-use crate::settings::{strip_quotes, strip_verbatim_prefix, Startup};
+use crate::settings::{strip_quotes, Startup};
 use crate::suggestions::{
     self, DirectoryCache, History, HistoryField, LiveRootCache, TopLevelCache,
 };
 use crate::theme::{
-    self, Palette, TypeTone, CHIP_HEIGHT, CONTROL_HEIGHT, FONT_CODE, FONT_HEADER, FONT_SMALL,
-    FONT_SUMMARY, FONT_TITLE, FONT_UI, HAIRLINE_WIDTH, KEY_CAP_HEIGHT, RADIUS_BAR, RADIUS_CHIP,
-    RADIUS_CONTAINER, RADIUS_CONTROL, RADIUS_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4,
-    SUMMARY_HEIGHT,
+    self, Palette, CHIP_HEIGHT, CONTROL_HEIGHT, FONT_CODE, FONT_HEADER, FONT_SMALL, FONT_SUMMARY,
+    FONT_TITLE, FONT_UI, HAIRLINE_WIDTH, KEY_CAP_HEIGHT, RADIUS_BAR, RADIUS_CONTAINER,
+    RADIUS_CONTROL, RADIUS_ROW, SPACE_1, SPACE_2, SPACE_3, SPACE_4, SUMMARY_HEIGHT,
 };
 use crate::themes::{self, ResolvedTheme, ThemeChoice, ThemeFile, ThemeSelection};
+use crate::wake::Wakeup;
 use crate::widgets::{self, ButtonRole, FieldCompletionState};
 
 const MAX_MESSAGES_PER_FRAME: usize = 512;
@@ -43,27 +42,12 @@ const RESULT_LINE_TRIM_OVERSHOOT: usize = 8;
 /// order so memory stays proportional to the visible working set, not to the
 /// number or length of lines in the result set.
 const RESULT_LINE_CACHE_LIMIT: usize = 256;
-const BROWSE_FILTER_DEBOUNCE_MS: u64 = 180;
-const BROWSE_ROW_HEIGHT: f32 = 30.0;
-const BROWSE_HEADER_HEIGHT: f32 = 28.0;
-const BROWSE_MODIFIED_WIDTH: f32 = 170.0;
-const BROWSE_SIZE_WIDTH: f32 = 96.0;
-const BROWSE_TYPE_WIDTH: f32 = 116.0;
-const BROWSE_TYPE_CHIP_WIDTH: f32 = 92.0;
-const BROWSE_TYPE_CHIP_HEIGHT: f32 = 20.0;
-const BROWSE_ICON_SIZE: f32 = 22.0;
-const BROWSE_ICON_GAP: f32 = SPACE_2;
-const BROWSE_STAT_HEIGHT: f32 = 22.0;
-const BROWSE_STAT_PAD_X: f32 = 10.0;
-const BROWSE_STAT_DOT: f32 = 5.0;
-const BROWSE_STAT_DOT_GAP: f32 = 6.0;
-const BROWSE_CELL_PAD: f32 = 10.0;
-const BROWSE_UP_WIDTH: f32 = 44.0;
-const BROWSE_REFRESH_WIDTH: f32 = 66.0;
-const BROWSE_ACTION_GAP: f32 = SPACE_2;
-/// Seconds the pointer may rest on a Browse row before its path tooltip is
-/// dismissed. Moving the pointer starts a fresh window.
-const BROWSE_TOOLTIP_IDLE_HIDE: f32 = 3.0;
+/// Destination fold-out animation durations.
+const DESTINATION_OPEN_SECONDS: f32 = 0.20;
+const DESTINATION_CLOSE_SECONDS: f32 = 0.14;
+/// Width of the discovery chevron reserved on the source summary row while the
+/// source is showing search results.
+const SOURCE_SUMMARY_CHEVRON_INSET: f32 = 28.0;
 
 const LABEL_COL_WIDTH: f32 = 64.0;
 const SEGMENTED_WIDTH: f32 = 156.0;
@@ -90,7 +74,11 @@ fn results_list_id() -> Id {
 }
 
 fn browse_list_id() -> Id {
-    Id::new("ripsaw_browse_list")
+    PaneId::Source.list_focus_id()
+}
+
+fn destination_list_id() -> Id {
+    PaneId::Destination.list_focus_id()
 }
 
 /// A text field the app can focus on behalf of a shortcut or a list handoff.
@@ -99,14 +87,8 @@ enum FocusField {
     FileName,
     Find,
     In,
+    DestinationPath,
     Include,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum FocusPlacement {
-    Keep,
-    SelectAll,
-    CaretEnd,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,8 +112,10 @@ enum FocusRegion {
     FileName,
     Find,
     In,
+    DestinationPath,
     Filters,
     List,
+    DestinationList,
 }
 
 #[derive(Default)]
@@ -173,37 +157,6 @@ enum SearchMessage {
     Done(SearchSummary),
 }
 
-/// Coalesces worker-to-UI wakeups. The first worker to see the flag clear
-/// requests a repaint; later workers only set the flag until the UI has
-/// drained its message queue and cleared it again.
-#[derive(Clone)]
-struct Wakeup {
-    pending: Arc<AtomicBool>,
-    ctx: Context,
-}
-
-impl Wakeup {
-    fn new(ctx: &Context) -> Self {
-        Self {
-            pending: Arc::new(AtomicBool::new(false)),
-            ctx: ctx.clone(),
-        }
-    }
-
-    /// Called by a worker after making a result or completion available.
-    fn notify(&self) {
-        if !self.pending.swap(true, AtomicOrdering::AcqRel) {
-            self.ctx.request_repaint();
-        }
-    }
-
-    /// Called by the UI after observing an empty queue. The caller must
-    /// re-check the queue afterwards to close the send/clear race.
-    fn clear(&self) {
-        self.pending.store(false, AtomicOrdering::Release);
-    }
-}
-
 struct ActiveSearch {
     receiver: Receiver<SearchMessage>,
     control: Arc<SearchControl>,
@@ -239,171 +192,6 @@ enum Selection {
         block: usize,
         line: usize,
     },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum BrowseColumn {
-    Name,
-    Type,
-    Modified,
-    Size,
-}
-
-impl BrowseColumn {
-    fn label(self) -> &'static str {
-        match self {
-            BrowseColumn::Name => "Name",
-            BrowseColumn::Type => "Type",
-            BrowseColumn::Modified => "Modified",
-            BrowseColumn::Size => "Size",
-        }
-    }
-}
-
-/// Broad content groups used for the Browse table's colour accents and Type
-/// column. The variants are ordered to match the Type column's ascending sort.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-enum FileCategory {
-    Folder,
-    Code,
-    Document,
-    Image,
-    Media,
-    Archive,
-    Data,
-    Executable,
-    Other,
-}
-
-impl FileCategory {
-    fn label(self) -> &'static str {
-        match self {
-            FileCategory::Folder => "Folder",
-            FileCategory::Code => "Code",
-            FileCategory::Document => "Document",
-            FileCategory::Image => "Image",
-            FileCategory::Media => "Media",
-            FileCategory::Archive => "Archive",
-            FileCategory::Data => "Data",
-            FileCategory::Executable => "Executable",
-            FileCategory::Other => "Other",
-        }
-    }
-
-    fn kind_label(self) -> &'static str {
-        match self {
-            FileCategory::Folder => "folder",
-            FileCategory::Code => "code file",
-            FileCategory::Document => "document file",
-            FileCategory::Image => "image file",
-            FileCategory::Media => "media file",
-            FileCategory::Archive => "archive file",
-            FileCategory::Data => "data file",
-            FileCategory::Executable => "executable file",
-            FileCategory::Other => "other file",
-        }
-    }
-
-    fn tone(self, palette: &Palette) -> TypeTone {
-        let colors = &palette.file_types;
-        match self {
-            FileCategory::Folder => colors.folder,
-            FileCategory::Code => colors.code,
-            FileCategory::Document => colors.document,
-            FileCategory::Image => colors.image,
-            FileCategory::Media => colors.media,
-            FileCategory::Archive => colors.archive,
-            FileCategory::Data => colors.data,
-            FileCategory::Executable => colors.executable,
-            FileCategory::Other => colors.other,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct BrowseSort {
-    column: BrowseColumn,
-    descending: bool,
-}
-
-impl Default for BrowseSort {
-    fn default() -> Self {
-        Self {
-            column: BrowseColumn::Modified,
-            descending: true,
-        }
-    }
-}
-
-impl BrowseSort {
-    fn header_clicked(&mut self, column: BrowseColumn) {
-        if self.column == column {
-            self.descending = !self.descending;
-        } else {
-            self.column = column;
-            self.descending = matches!(column, BrowseColumn::Modified | BrowseColumn::Size);
-        }
-    }
-
-    fn header_text(&self, column: BrowseColumn) -> String {
-        let label = column.label();
-        if self.column == column {
-            format!("{label} {}", if self.descending { "↓" } else { "↑" })
-        } else {
-            label.to_string()
-        }
-    }
-}
-
-/// The state of every input that affects a folder listing. Text-like fields
-/// are debounced; the other flags are applied immediately.
-#[derive(Clone, PartialEq, Eq)]
-struct BrowseFilterKey {
-    file_name: String,
-    fuzzy_file_names: bool,
-    include_globs: String,
-    exclude_globs: String,
-    search_hidden: bool,
-    respect_gitignore: bool,
-    exclude_binary: bool,
-    case_mode: CaseMode,
-}
-
-impl BrowseFilterKey {
-    fn options(&self, root: PathBuf) -> BrowseOptions {
-        BrowseOptions {
-            root,
-            file_name: self.file_name.clone(),
-            fuzzy_file_names: self.fuzzy_file_names,
-            include_globs: self.include_globs.clone(),
-            exclude_globs: self.exclude_globs.clone(),
-            search_hidden: self.search_hidden,
-            respect_gitignore: self.respect_gitignore,
-            exclude_binary: self.exclude_binary,
-            case_mode: self.case_mode,
-        }
-    }
-
-    fn non_text_eq(&self, other: &BrowseFilterKey) -> bool {
-        self.fuzzy_file_names == other.fuzzy_file_names
-            && self.search_hidden == other.search_hidden
-            && self.respect_gitignore == other.respect_gitignore
-            && self.exclude_binary == other.exclude_binary
-            && self.case_mode == other.case_mode
-    }
-}
-
-struct BrowsePending {
-    receiver: Receiver<BrowseListing>,
-    cancel: Arc<AtomicBool>,
-    wake: Wakeup,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BrowseHistoryAction {
-    Push,
-    Keep,
-    Reset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -467,53 +255,6 @@ fn step_selectable_row(rows: &[RowRef], from: usize, steps: usize, forward: bool
         }
     }
     current
-}
-
-#[derive(Default)]
-struct BrowseListAction {
-    activate: Option<BrowseActivation>,
-    go_up: bool,
-    scroll_to: Option<usize>,
-}
-
-/// A Browse row the user chose to open. Keeping the listing's binary
-/// classification here lets activation pick the default Windows action for
-/// non-text files and the configured editor for text files.
-struct BrowseActivation {
-    path: PathBuf,
-    is_dir: bool,
-    binary: bool,
-}
-
-/// Binary files stay visible in Browse and can be selected, but are dimmed
-/// while the Exclude binary files filter keeps them out of search scope.
-fn browse_entry_dimmed(entry: &BrowseEntry, exclude_binary: bool) -> bool {
-    exclude_binary && entry.binary
-}
-
-/// Shows the Browse row path tooltip while the pointer is still moving over
-/// the row. Resting the pointer dismisses it after [`BROWSE_TOOLTIP_IDLE_HIDE`]
-/// seconds, so a stationary cursor cannot leave the popup covering the table;
-/// the next pointer movement starts the window over. A repaint is scheduled
-/// for the dismissal instant so the tooltip cannot outlive the window while the
-/// app would otherwise be idle.
-fn show_browse_row_tooltip(
-    ui: &Ui,
-    response: egui::Response,
-    tooltip: impl Into<egui::WidgetText>,
-) -> egui::Response {
-    if !response.hovered() {
-        return response;
-    }
-    let idle = ui.input(|input| input.pointer.time_since_last_movement());
-    let remaining = BROWSE_TOOLTIP_IDLE_HIDE - idle;
-    if remaining.is_nan() || remaining <= 0.0 {
-        return response;
-    }
-    let response = response.on_hover_text(tooltip);
-    ui.ctx()
-        .request_repaint_after(Duration::from_secs_f32(remaining));
-    response
 }
 
 /// Identity and style inputs for one rendered result line. The text/span
@@ -601,66 +342,6 @@ impl ResultLineCache {
     }
 }
 
-#[derive(Default)]
-struct ListKeyInput {
-    up: bool,
-    down: bool,
-    page_up: bool,
-    page_down: bool,
-    home: bool,
-    end: bool,
-    enter: bool,
-    space: bool,
-    left: bool,
-    right: bool,
-    text: String,
-}
-
-fn list_key_input(ui: &Ui) -> ListKeyInput {
-    ui.input(|input| {
-        let plain = input.modifiers.is_none();
-        let pressed_once = |key: Key| {
-            input.events.iter().any(|event| {
-                matches!(
-                    event,
-                    egui::Event::Key {
-                        key: event_key,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    } if *event_key == key
-                )
-            })
-        };
-        let space_key = input.key_pressed(Key::Space);
-        let mut text = String::new();
-        for event in &input.events {
-            if let egui::Event::Text(value) = event {
-                if space_key && value == " " {
-                    continue;
-                }
-                if value.chars().any(char::is_control) {
-                    continue;
-                }
-                text.push_str(value);
-            }
-        }
-        ListKeyInput {
-            up: plain && input.key_pressed(Key::ArrowUp),
-            down: plain && input.key_pressed(Key::ArrowDown),
-            page_up: plain && input.key_pressed(Key::PageUp),
-            page_down: plain && input.key_pressed(Key::PageDown),
-            home: plain && input.key_pressed(Key::Home),
-            end: plain && input.key_pressed(Key::End),
-            enter: plain && pressed_once(Key::Enter),
-            space: plain && pressed_once(Key::Space),
-            left: plain && pressed_once(Key::ArrowLeft),
-            right: plain && pressed_once(Key::ArrowRight),
-            text,
-        }
-    })
-}
-
 #[derive(Clone, Copy, Debug)]
 enum SummaryTone {
     Verb,
@@ -726,6 +407,40 @@ impl SuggestionState {
     }
 }
 
+struct FileOpDialogState {
+    kind: FileOpKind,
+    sources: Vec<PathBuf>,
+    destination: PathBuf,
+    focus_default: bool,
+}
+
+struct ConflictDialogState {
+    kind: FileOpKind,
+    sources: Vec<PathBuf>,
+    destination: PathBuf,
+    conflicts: Vec<fileops::Conflict>,
+    index: usize,
+    decisions: HashMap<PathBuf, ConflictChoice>,
+    apply_all: bool,
+    focus_default: bool,
+}
+
+struct RunningFileOp {
+    receiver: Receiver<OperationEvent>,
+    cancel: Arc<AtomicBool>,
+    kind: FileOpKind,
+    destination: PathBuf,
+    progress: fileops::OperationProgress,
+    focus_cancel: bool,
+}
+
+struct PlanningFileOp {
+    receiver: Receiver<Result<(fileops::Validation, Vec<fileops::Conflict>), String>>,
+    kind: FileOpKind,
+    destination: PathBuf,
+    focus_cancel: bool,
+}
+
 pub struct RipSawApp {
     pattern: String,
     root: String,
@@ -742,25 +457,30 @@ pub struct RipSawApp {
     respect_gitignore: bool,
     exclude_binary: bool,
     context_lines: usize,
-
+    /// Source shows Browse when false and search results when true.
     browse_mode: bool,
-    browse_root: Option<PathBuf>,
-    browse_entries: Vec<BrowseEntry>,
-    browse_sort: BrowseSort,
-    browse_selection: Option<PathBuf>,
-    browse_history: Vec<PathBuf>,
-    browse_history_index: usize,
-    browse_pending: Option<BrowsePending>,
-    browse_applied_filters: Option<BrowseFilterKey>,
-    browse_pending_filter: Option<(BrowseFilterKey, Instant)>,
-    browse_loaded: bool,
-    browse_read_errors: u64,
-    browse_error: Option<String>,
-    browse_load_error: Option<String>,
-    browse_scroll_to_top: bool,
-    /// Reclaim focus for the Browse table when it becomes available again after
-    /// a folder route, but never when focus has deliberately moved elsewhere.
-    browse_focus_pending: bool,
+
+    /// Source is the original Browse pane. When a search is running it shows
+    /// search results instead; its Browse state is preserved underneath.
+    source: FilePane,
+    /// Fold-out Destination pane with independent folder/history/sort/selection.
+    destination: FilePane,
+    destination_open: bool,
+    /// Linear 0..1 fold-out progress. Eased when computing pane geometry.
+    destination_anim: f32,
+    active_pane: PaneId,
+    /// Last focused widget ID, used to tell a real focus change from a pane
+    /// click that has not moved keyboard focus yet.
+    last_focus_id: Option<Id>,
+    /// List focus requests made in response to Tab/Ctrl+Tab are applied after
+    /// rendering so egui's same-frame focus traversal cannot undo them.
+    deferred_list_focus: Option<Id>,
+    file_op_dialog: Option<FileOpDialogState>,
+    conflict_dialog: Option<ConflictDialogState>,
+    planning_file_op: Option<PlanningFileOp>,
+    file_op_running: Option<RunningFileOp>,
+    file_op_return_focus: Option<Id>,
+    file_op_errors: Vec<String>,
     window_focused: bool,
     /// UI context cloned into worker threads so they can wake the UI.
     ctx: Context,
@@ -877,21 +597,19 @@ impl RipSawApp {
             exclude_binary: true,
             context_lines: 2,
             browse_mode: true,
-            browse_root: None,
-            browse_entries: Vec::new(),
-            browse_sort: BrowseSort::default(),
-            browse_selection: None,
-            browse_history: Vec::new(),
-            browse_history_index: 0,
-            browse_pending: None,
-            browse_applied_filters: None,
-            browse_pending_filter: None,
-            browse_loaded: false,
-            browse_read_errors: 0,
-            browse_error: None,
-            browse_load_error: None,
-            browse_scroll_to_top: false,
-            browse_focus_pending: false,
+            source: FilePane::new(PaneId::Source),
+            destination: FilePane::new(PaneId::Destination),
+            destination_open: false,
+            destination_anim: 0.0,
+            active_pane: PaneId::Source,
+            last_focus_id: None,
+            deferred_list_focus: None,
+            file_op_dialog: None,
+            conflict_dialog: None,
+            planning_file_op: None,
+            file_op_running: None,
+            file_op_return_focus: None,
+            file_op_errors: Vec::new(),
             window_focused: true,
             ctx: cc.egui_ctx.clone(),
             files: Vec::new(),
@@ -1049,7 +767,11 @@ impl RipSawApp {
     fn request_input_focus(&mut self, field: FocusField, placement: FocusPlacement) {
         self.focus_request = Some(FocusRequest::new(field, placement));
         self.focus_restore_pending = None;
-        self.browse_focus_pending = false;
+        self.deferred_list_focus = None;
+        match field {
+            FocusField::DestinationPath => self.destination.focus_pending = false,
+            _ => self.source.focus_pending = false,
+        }
     }
 
     /// Apply a pending focus request once the target field has rendered.
@@ -1081,21 +803,21 @@ impl RipSawApp {
 
     fn has_visible_list(&self) -> bool {
         if self.browse_mode {
-            !self.browse_entries.is_empty()
+            !self.source.entries.is_empty()
         } else {
             !self.rows.is_empty()
         }
     }
 
-    /// Hand focus from Find/In to the table that is currently visible.
+    /// Hand focus from Find/In to the Source table that is currently visible.
     fn focus_visible_list(&mut self, ctx: &Context) {
         if self.shortcuts_open || self.preferences_open {
             return;
         }
         if self.browse_mode {
-            if !self.browse_entries.is_empty() {
+            if !self.source.entries.is_empty() {
                 self.focus_restore_pending = None;
-                self.browse_focus_pending = true;
+                self.source.focus_pending = true;
                 ctx.memory_mut(|memory| memory.request_focus(browse_list_id()));
             }
         } else if !self.rows.is_empty() {
@@ -1112,11 +834,17 @@ impl RipSawApp {
             if id == widgets::text_field_id("root") {
                 return FocusRegion::In;
             }
+            if id == widgets::text_field_id("dest_path") {
+                return FocusRegion::DestinationPath;
+            }
             if id == widgets::text_field_id("file_name") {
                 return FocusRegion::FileName;
             }
             if id == widgets::text_field_id("include") || id == widgets::text_field_id("exclude") {
                 return FocusRegion::Filters;
+            }
+            if id == destination_list_id() {
+                return FocusRegion::DestinationList;
             }
             if id == results_list_id() || id == browse_list_id() {
                 return FocusRegion::List;
@@ -1125,7 +853,7 @@ impl RipSawApp {
         self.focus_region
     }
 
-    fn focus_zone(&mut self, ctx: &Context, region: FocusRegion) {
+    fn focus_zone(&mut self, _ctx: &Context, region: FocusRegion) {
         match region {
             FocusRegion::FileName => {
                 self.request_input_focus(FocusField::FileName, FocusPlacement::Keep);
@@ -1136,20 +864,35 @@ impl RipSawApp {
             FocusRegion::In => {
                 self.request_input_focus(FocusField::In, FocusPlacement::Keep);
             }
+            FocusRegion::DestinationPath => {
+                if self.destination_open {
+                    self.request_input_focus(FocusField::DestinationPath, FocusPlacement::Keep);
+                }
+            }
             FocusRegion::Filters => {
                 self.filters_open = true;
                 self.request_input_focus(FocusField::Include, FocusPlacement::Keep);
             }
             FocusRegion::List => {
                 if self.browse_mode {
-                    if !self.browse_entries.is_empty() {
+                    if !self.source.entries.is_empty() {
                         self.focus_restore_pending = None;
-                        self.browse_focus_pending = true;
-                        ctx.memory_mut(|memory| memory.request_focus(browse_list_id()));
+                        self.source.focus_pending = true;
+                        self.deferred_list_focus = Some(browse_list_id());
                     }
                 } else if !self.rows.is_empty() {
                     self.focus_restore_pending = None;
-                    ctx.memory_mut(|memory| memory.request_focus(results_list_id()));
+                    self.deferred_list_focus = Some(results_list_id());
+                }
+            }
+            FocusRegion::DestinationList => {
+                if self.destination_open {
+                    if self.destination.entries.is_empty() {
+                        self.request_input_focus(FocusField::DestinationPath, FocusPlacement::Keep);
+                    } else {
+                        self.destination.focus_pending = true;
+                        self.deferred_list_focus = Some(destination_list_id());
+                    }
                 }
             }
             FocusRegion::None => {}
@@ -1159,11 +902,17 @@ impl RipSawApp {
     fn cycle_focus(&mut self, ctx: &Context, backward: bool) {
         let current = self.current_focus_region(ctx);
         let mut zones = vec![FocusRegion::FileName, FocusRegion::Find, FocusRegion::In];
+        if self.destination_open {
+            zones.push(FocusRegion::DestinationPath);
+        }
         if self.filters_open {
             zones.push(FocusRegion::Filters);
         }
         if self.has_visible_list() {
             zones.push(FocusRegion::List);
+        }
+        if self.destination_open {
+            zones.push(FocusRegion::DestinationList);
         }
         let target = if let Some(index) = zones.iter().position(|zone| *zone == current) {
             if backward {
@@ -1198,12 +947,23 @@ impl RipSawApp {
             return;
         }
         if id == browse_list_id() {
-            if self.browse_entries.is_empty() {
+            if self.source.entries.is_empty() {
                 self.request_input_focus(FocusField::In, FocusPlacement::Keep);
             } else {
-                self.browse_focus_pending = true;
+                self.source.focus_pending = true;
                 ctx.memory_mut(|memory| memory.request_focus(id));
             }
+        } else if id == destination_list_id() {
+            if !self.destination_open {
+                self.focus_source_pane(ctx);
+            } else if self.destination.entries.is_empty() {
+                self.request_input_focus(FocusField::DestinationPath, FocusPlacement::Keep);
+            } else {
+                self.destination.focus_pending = true;
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
+        } else if id == widgets::text_field_id("dest_path") {
+            self.request_input_focus(FocusField::DestinationPath, FocusPlacement::Keep);
         } else if id == results_list_id() {
             if self.rows.is_empty() {
                 self.request_input_focus(FocusField::Find, FocusPlacement::Keep);
@@ -1256,6 +1016,36 @@ impl RipSawApp {
     }
 
     fn handle_global_shortcuts(&mut self, ctx: &Context) {
+        if self.file_op_dialog.is_some()
+            || self.conflict_dialog.is_some()
+            || self.planning_file_op.is_some()
+            || self.file_op_running.is_some()
+        {
+            let escape =
+                ctx.input(|input| input.modifiers.is_none() && input.key_pressed(Key::Escape));
+            if escape {
+                if let Some(running) = &self.file_op_running {
+                    running
+                        .cancel
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                } else if let Some(planning) = self.planning_file_op.take() {
+                    self.notice = Some(format!("{} cancelled.", planning.kind.verb()));
+                    self.file_op_errors.clear();
+                    self.restore_file_op_focus(ctx);
+                } else if let Some(dialog) = self.conflict_dialog.take() {
+                    self.notice = Some(format!("{} cancelled.", dialog.kind.verb()));
+                    self.file_op_errors.clear();
+                    self.restore_file_op_focus(ctx);
+                } else if let Some(dialog) = self.file_op_dialog.take() {
+                    self.notice = Some(format!("{} cancelled.", dialog.kind.verb()));
+                    self.restore_file_op_focus(ctx);
+                }
+                ctx.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::NONE, Key::Escape);
+                });
+            }
+            return;
+        }
         if self.shortcuts_open {
             if ctx.input(|input| input.modifiers.is_none() && input.key_pressed(Key::F1)) {
                 self.shortcuts_open = false;
@@ -1285,26 +1075,48 @@ impl RipSawApp {
             return;
         }
 
-        let (f1, f6, shift_f6, ctrl_shift_f, ctrl_f, ctrl_l, ctrl_comma, ctrl_1, ctrl_2, ctrl_3) =
-            ctx.input(|input| {
-                let command = input.modifiers.command || input.modifiers.ctrl;
-                let shift = input.modifiers.shift;
-                let alt = input.modifiers.alt;
-                let ctrl = input.modifiers.ctrl;
-                let plain = input.modifiers.is_none();
-                (
-                    plain && input.key_pressed(Key::F1),
-                    plain && input.key_pressed(Key::F6),
-                    shift && !command && !alt && !ctrl && input.key_pressed(Key::F6),
-                    command && shift && !alt && input.key_pressed(Key::F),
-                    command && !shift && !alt && input.key_pressed(Key::F),
-                    command && !shift && !alt && input.key_pressed(Key::L),
-                    command && !shift && !alt && input.key_pressed(Key::Comma),
-                    command && !shift && !alt && input.key_pressed(Key::Num1),
-                    command && !shift && !alt && input.key_pressed(Key::Num2),
-                    command && !shift && !alt && input.key_pressed(Key::Num3),
-                )
-            });
+        let (
+            f1,
+            f5,
+            f6,
+            ctrl_r,
+            ctrl_tab,
+            ctrl_shift_tab,
+            ctrl_right,
+            ctrl_left,
+            ctrl_shift_l,
+            ctrl_shift_f,
+            ctrl_f,
+            ctrl_l,
+            ctrl_comma,
+            ctrl_1,
+            ctrl_2,
+            ctrl_3,
+        ) = ctx.input(|input| {
+            let command = input.modifiers.command || input.modifiers.ctrl;
+            let shift = input.modifiers.shift;
+            let alt = input.modifiers.alt;
+            let plain = input.modifiers.is_none();
+            let command_only = command && !shift && !alt;
+            (
+                plain && input.key_pressed(Key::F1),
+                plain && input.key_pressed(Key::F5),
+                plain && input.key_pressed(Key::F6),
+                command_only && input.key_pressed(Key::R),
+                command && !shift && !alt && input.key_pressed(Key::Tab),
+                command && shift && !alt && input.key_pressed(Key::Tab),
+                command_only && input.key_pressed(Key::ArrowRight),
+                command_only && input.key_pressed(Key::ArrowLeft),
+                command && shift && !alt && input.key_pressed(Key::L),
+                command && shift && !alt && input.key_pressed(Key::F),
+                command_only && input.key_pressed(Key::F),
+                command_only && input.key_pressed(Key::L),
+                command_only && input.key_pressed(Key::Comma),
+                command_only && input.key_pressed(Key::Num1),
+                command_only && input.key_pressed(Key::Num2),
+                command_only && input.key_pressed(Key::Num3),
+            )
+        });
 
         if f1 {
             self.focus_restore_pending = None;
@@ -1320,6 +1132,18 @@ impl RipSawApp {
             self.toggle_filters_from_keyboard(ctx);
             return;
         }
+        if ctrl_shift_l {
+            self.focus_destination_path(ctx);
+            return;
+        }
+        if ctrl_right {
+            self.open_or_focus_destination(ctx);
+            return;
+        }
+        if ctrl_left {
+            self.close_destination(ctx);
+            return;
+        }
         if ctrl_f {
             self.request_input_focus(FocusField::Find, FocusPlacement::SelectAll);
             return;
@@ -1328,33 +1152,71 @@ impl RipSawApp {
             self.request_input_focus(FocusField::In, FocusPlacement::SelectAll);
             return;
         }
+        if ctrl_r {
+            self.refresh_active_pane();
+            return;
+        }
+        if ctrl_tab || ctrl_shift_tab {
+            let modifiers = if ctrl_shift_tab {
+                egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    shift: true,
+                    ..Default::default()
+                }
+            } else {
+                egui::Modifiers {
+                    ctrl: true,
+                    command: true,
+                    ..Default::default()
+                }
+            };
+            ctx.input_mut(|input| {
+                input.consume_key(modifiers, Key::Tab);
+            });
+            self.cycle_focus(ctx, ctrl_shift_tab);
+            return;
+        }
+        if f5 {
+            self.open_file_op_dialog(FileOpKind::Copy);
+            return;
+        }
         if f6 {
-            self.cycle_focus(ctx, false);
+            self.open_file_op_dialog(FileOpKind::Move);
             return;
         }
-        if shift_f6 {
-            self.cycle_focus(ctx, true);
-            return;
-        }
-        if self.browse_mode {
+        if ctrl_1 || ctrl_2 || ctrl_3 {
             let column = if ctrl_1 {
                 Some(BrowseColumn::Name)
             } else if ctrl_2 {
                 Some(BrowseColumn::Modified)
-            } else if ctrl_3 {
-                Some(BrowseColumn::Size)
             } else {
-                None
+                Some(BrowseColumn::Size)
             };
             if let Some(column) = column {
-                self.browse_sort.header_clicked(column);
-                self.sort_browse_entries();
+                let id = self.active_pane;
+                let can_sort = match id {
+                    PaneId::Source => self.browse_mode,
+                    PaneId::Destination => self.destination_open,
+                };
+                if can_sort {
+                    let pane = self.pane_mut(id);
+                    pane.sort.header_clicked(column);
+                    pane.sort_entries();
+                }
             }
         }
     }
 
     fn handle_escape(&mut self, ctx: &Context) {
         if self.preferences_open || self.shortcuts_open {
+            return;
+        }
+        if self.file_op_dialog.is_some()
+            || self.conflict_dialog.is_some()
+            || self.planning_file_op.is_some()
+            || self.file_op_running.is_some()
+        {
             return;
         }
         let escape = ctx.input(|input| input.modifiers.is_none() && input.key_pressed(Key::Escape));
@@ -1375,6 +1237,32 @@ impl RipSawApp {
         {
             return;
         }
+        if focused == Some(widgets::text_field_id("dest_path")) {
+            self.focus_source_pane(ctx);
+            ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, Key::Escape);
+            });
+            return;
+        }
+        if focused == Some(destination_list_id()) {
+            self.request_input_focus(FocusField::DestinationPath, FocusPlacement::Keep);
+            ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, Key::Escape);
+            });
+            return;
+        }
+        if focused == Some(browse_list_id()) || focused == Some(results_list_id()) {
+            let owner = if focused == Some(results_list_id()) {
+                FocusField::Find
+            } else {
+                FocusField::In
+            };
+            self.request_input_focus(owner, FocusPlacement::Keep);
+            ctx.input_mut(|input| {
+                input.consume_key(egui::Modifiers::NONE, Key::Escape);
+            });
+            return;
+        }
         let owner = if self.browse_mode {
             FocusField::In
         } else {
@@ -1384,6 +1272,468 @@ impl RipSawApp {
         ctx.input_mut(|input| {
             input.consume_key(egui::Modifiers::NONE, Key::Escape);
         });
+    }
+
+    fn pane(&self, id: PaneId) -> &FilePane {
+        match id {
+            PaneId::Source => &self.source,
+            PaneId::Destination => &self.destination,
+        }
+    }
+
+    fn pane_mut(&mut self, id: PaneId) -> &mut FilePane {
+        match id {
+            PaneId::Source => &mut self.source,
+            PaneId::Destination => &mut self.destination,
+        }
+    }
+
+    fn any_modal_open(&self) -> bool {
+        self.shortcuts_open
+            || self.preferences_open
+            || self.file_op_dialog.is_some()
+            || self.conflict_dialog.is_some()
+            || self.planning_file_op.is_some()
+            || self.file_op_running.is_some()
+    }
+
+    /// Keep the active pane in step with focus, but only when focus actually
+    /// moved to a known control. A click on a pane background sets the active
+    /// pane without moving keyboard focus, and must not be undone next frame.
+    fn sync_active_from_focus(&mut self, ctx: &Context) {
+        let focused = ctx.memory(|memory| memory.focused());
+        if focused == self.last_focus_id {
+            return;
+        }
+        self.last_focus_id = focused;
+        let Some(id) = focused else {
+            return;
+        };
+        if id == destination_list_id() || id == widgets::text_field_id("dest_path") {
+            self.active_pane = PaneId::Destination;
+        } else if id == browse_list_id()
+            || id == results_list_id()
+            || id == widgets::text_field_id("find")
+            || id == widgets::text_field_id("root")
+            || id == widgets::text_field_id("file_name")
+            || id == widgets::text_field_id("include")
+            || id == widgets::text_field_id("exclude")
+        {
+            self.active_pane = PaneId::Source;
+        }
+    }
+
+    /// Tab / Shift+Tab inside a file list swaps the active pane while keeping
+    /// focus on a list. Text fields are deliberately excluded so ghost-suggestion
+    /// Tab handling and normal focus traversal stay unchanged.
+    fn handle_list_tab(&mut self, ctx: &Context) {
+        if self.any_modal_open() || !self.destination_open {
+            return;
+        }
+        let focused = ctx.memory(|memory| memory.focused());
+        let source_list = focused == Some(browse_list_id()) || focused == Some(results_list_id());
+        let destination_list = focused == Some(destination_list_id());
+        if !source_list && !destination_list {
+            return;
+        }
+        let (tab, shift_tab) = ctx.input(|input| {
+            let plain = input.modifiers.is_none();
+            let shift = input.modifiers.shift
+                && !input.modifiers.ctrl
+                && !input.modifiers.alt
+                && !input.modifiers.command;
+            (
+                plain && input.key_pressed(Key::Tab),
+                shift && input.key_pressed(Key::Tab),
+            )
+        });
+        if !tab && !shift_tab {
+            return;
+        }
+        ctx.input_mut(|input| {
+            input.consume_key(
+                if shift_tab {
+                    egui::Modifiers::SHIFT
+                } else {
+                    egui::Modifiers::NONE
+                },
+                Key::Tab,
+            );
+        });
+        if destination_list {
+            self.active_pane = PaneId::Source;
+            self.focus_source_pane(ctx);
+        } else {
+            self.active_pane = PaneId::Destination;
+            self.destination.focus_pending = true;
+            self.focus_restore_pending = None;
+            self.deferred_list_focus = Some(destination_list_id());
+        }
+    }
+
+    fn tick_destination_animation(&mut self, ctx: &Context) {
+        let target = if self.destination_open { 1.0 } else { 0.0 };
+        if (self.destination_anim - target).abs() <= f32::EPSILON {
+            self.destination_anim = target;
+            return;
+        }
+        let dt = ctx.input(|input| input.stable_dt).clamp(0.0, 0.1);
+        // Headless/test frames without a time source still advance the fold.
+        let dt = if dt > 0.0 { dt } else { 1.0 / 60.0 };
+        let duration = if self.destination_open {
+            DESTINATION_OPEN_SECONDS
+        } else {
+            DESTINATION_CLOSE_SECONDS
+        };
+        let step = if duration > 0.0 { dt / duration } else { 1.0 };
+        if self.destination_anim < target {
+            self.destination_anim = (self.destination_anim + step).min(target);
+        } else {
+            self.destination_anim = (self.destination_anim - step).max(target);
+        }
+        ctx.request_repaint();
+    }
+
+    /// First open in a session starts in the Source's current folder. Folder,
+    /// sort, and selection are preserved on later opens because initialization
+    /// only runs while the Destination has no root.
+    fn initialize_destination_if_needed(&mut self, ctx: &Context) {
+        if self.destination.root.is_some() {
+            return;
+        }
+        let source_root = if self.browse_mode {
+            self.source
+                .root
+                .clone()
+                .or_else(|| canonical_root(strip_quotes(self.root.trim())).ok())
+        } else {
+            self.result_root
+                .clone()
+                .or_else(|| self.source.root.clone())
+                .or_else(|| canonical_root(strip_quotes(self.root.trim())).ok())
+        };
+        let Some(root) = source_root else {
+            self.destination.path_error = Some("Source folder is not available.".to_string());
+            return;
+        };
+        let seed = if self.source.root.as_deref() == Some(root.as_path()) {
+            Some((
+                self.source.entries.clone(),
+                self.source.loaded,
+                self.source.read_errors,
+            ))
+        } else {
+            None
+        };
+        self.destination.cancel_pending();
+        self.destination.pending_filter = None;
+        self.destination.root = Some(root.clone());
+        self.destination.history = vec![root.clone()];
+        self.destination.history_index = 0;
+        self.destination.path_input = root.display().to_string();
+        self.destination.path_error = None;
+        self.destination.error = None;
+        self.destination.load_error = None;
+        self.destination.sort = BrowseSort::default();
+        self.destination.selection = None;
+        self.destination.scroll_to_top = true;
+        self.destination.focus_pending = true;
+        match seed {
+            Some((entries, loaded, read_errors)) => {
+                self.destination.entries = entries;
+                self.destination.loaded = loaded;
+                self.destination.read_errors = read_errors;
+                self.destination.sort_entries();
+            }
+            None => {
+                self.destination.entries.clear();
+                self.destination.loaded = false;
+                self.destination.read_errors = 0;
+            }
+        }
+        let filters = self.destination_filter_key();
+        self.destination.request_refresh(filters, ctx);
+    }
+
+    fn open_destination_pane(&mut self, ctx: &Context) {
+        self.initialize_destination_if_needed(ctx);
+        self.destination_open = true;
+        self.active_pane = PaneId::Destination;
+        self.focus_destination_list(ctx);
+        ctx.request_repaint();
+    }
+
+    fn open_or_focus_destination(&mut self, ctx: &Context) {
+        if !self.destination_open {
+            self.open_destination_pane(ctx);
+            return;
+        }
+        if self.focused_in_destination(ctx) {
+            return;
+        }
+        self.active_pane = PaneId::Destination;
+        self.focus_destination_list(ctx);
+    }
+
+    fn focus_destination_list(&mut self, _ctx: &Context) {
+        if !self.destination_open {
+            return;
+        }
+        self.active_pane = PaneId::Destination;
+        self.destination.focus_pending = true;
+        self.focus_restore_pending = None;
+        self.deferred_list_focus = Some(destination_list_id());
+    }
+
+    fn focused_in_destination(&self, ctx: &Context) -> bool {
+        let focused = ctx.memory(|memory| memory.focused());
+        focused == Some(destination_list_id())
+            || focused == Some(widgets::text_field_id("dest_path"))
+    }
+
+    fn close_destination(&mut self, ctx: &Context) {
+        if !self.destination_open {
+            return;
+        }
+        self.destination_open = false;
+        self.active_pane = PaneId::Source;
+        self.focus_source_pane(ctx);
+        ctx.request_repaint();
+    }
+
+    /// Return keyboard focus to the Source's visible list, or its path/query
+    /// field when there is no list to hold it.
+    fn focus_source_pane(&mut self, _ctx: &Context) {
+        self.active_pane = PaneId::Source;
+        self.focus_restore_pending = None;
+        if self.browse_mode {
+            if !self.source.entries.is_empty() {
+                self.source.focus_pending = true;
+                self.deferred_list_focus = Some(browse_list_id());
+            } else {
+                self.request_input_focus(FocusField::In, FocusPlacement::Keep);
+            }
+        } else if !self.rows.is_empty() {
+            self.deferred_list_focus = Some(results_list_id());
+        } else {
+            self.request_input_focus(FocusField::Find, FocusPlacement::Keep);
+        }
+    }
+
+    fn focus_destination_path(&mut self, ctx: &Context) {
+        if !self.destination_open {
+            self.open_destination_pane(ctx);
+        }
+        self.active_pane = PaneId::Destination;
+        self.request_input_focus(FocusField::DestinationPath, FocusPlacement::SelectAll);
+    }
+
+    fn refresh_active_pane(&mut self) {
+        match self.active_pane {
+            PaneId::Source => {
+                if self.browse_mode {
+                    self.refresh_pane_now(PaneId::Source);
+                }
+            }
+            PaneId::Destination => {
+                if self.destination_open {
+                    self.refresh_pane_now(PaneId::Destination);
+                }
+            }
+        }
+    }
+
+    fn refresh_pane_now(&mut self, id: PaneId) {
+        match id {
+            PaneId::Source => {
+                if self.source.root.is_none() {
+                    self.activate_browse_scope();
+                } else {
+                    self.request_pane_refresh(PaneId::Source);
+                }
+            }
+            PaneId::Destination => {
+                if self.destination.root.is_none() {
+                    let ctx = self.ctx.clone();
+                    self.initialize_destination_if_needed(&ctx);
+                } else {
+                    self.request_pane_refresh(PaneId::Destination);
+                }
+            }
+        }
+    }
+
+    fn request_pane_refresh(&mut self, id: PaneId) {
+        let ctx = self.ctx.clone();
+        match id {
+            PaneId::Source => {
+                let filters = self.browse_filter_key();
+                self.source.request_refresh(filters, &ctx);
+            }
+            PaneId::Destination => {
+                let filters = self.destination_filter_key();
+                self.destination.request_refresh(filters, &ctx);
+            }
+        }
+    }
+
+    /// Destination listing filters use the global search filters except File
+    /// name, which affects only the Source table.
+    fn destination_filter_key(&self) -> BrowseFilterKey {
+        let mut key = self.browse_filter_key();
+        key.file_name.clear();
+        key
+    }
+
+    fn destination_filter_count(&self) -> usize {
+        count_active_filters(
+            "",
+            self.fuzzy_file_names,
+            &self.include_globs,
+            &self.exclude_globs,
+            self.search_hidden,
+            self.respect_gitignore,
+            self.exclude_binary,
+        )
+    }
+
+    fn route_pane_to(
+        &mut self,
+        id: PaneId,
+        path: PathBuf,
+        action: BrowseHistoryAction,
+        force_refresh: bool,
+    ) {
+        let changed = self.pane_mut(id).route_to(path.clone(), action);
+        match id {
+            PaneId::Source => {
+                if changed {
+                    self.file_name.clear();
+                }
+                self.root = path.display().to_string();
+                if changed || force_refresh {
+                    self.request_pane_refresh(PaneId::Source);
+                }
+            }
+            PaneId::Destination => {
+                self.destination.path_input = path.display().to_string();
+                self.destination.path_error = None;
+                if changed || force_refresh {
+                    self.request_pane_refresh(PaneId::Destination);
+                }
+            }
+        }
+    }
+
+    fn pane_go_up(&mut self, id: PaneId) {
+        let Some(parent) = self.pane(id).parent() else {
+            return;
+        };
+        self.route_pane_to(id, parent, BrowseHistoryAction::Push, true);
+    }
+
+    fn pane_go_back(&mut self, id: PaneId) {
+        let Some(path) = self.pane_mut(id).history_back() else {
+            return;
+        };
+        self.route_pane_to(id, path, BrowseHistoryAction::Keep, true);
+    }
+
+    fn pane_go_forward(&mut self, id: PaneId) {
+        let Some(path) = self.pane_mut(id).history_forward() else {
+            return;
+        };
+        self.route_pane_to(id, path, BrowseHistoryAction::Keep, true);
+    }
+
+    fn commit_destination_path(&mut self) {
+        let raw = strip_quotes(self.destination.path_input.trim()).to_owned();
+        match canonical_root(&raw) {
+            Ok(root) => {
+                let action = if self.destination.root.is_none() {
+                    BrowseHistoryAction::Reset
+                } else if self.destination.root.as_deref() == Some(root.as_path()) {
+                    BrowseHistoryAction::Keep
+                } else {
+                    BrowseHistoryAction::Push
+                };
+                self.route_pane_to(PaneId::Destination, root, action, true);
+            }
+            Err(message) => {
+                self.destination.path_error = Some(
+                    message
+                        .replace("Search folder", "Destination folder")
+                        .replace("Search path", "Destination path"),
+                );
+            }
+        }
+    }
+
+    fn source_selection_paths(&self) -> Vec<PathBuf> {
+        if self.browse_mode {
+            self.source.selection.iter().cloned().collect()
+        } else {
+            let file_index = match self.selection {
+                Some(Selection::Header(file)) => Some(file),
+                Some(Selection::Line { file, .. }) => Some(file),
+                None => None,
+            };
+            file_index
+                .and_then(|index| self.files.get(index))
+                .map(|file| vec![file.path.clone()])
+                .unwrap_or_default()
+        }
+    }
+
+    fn set_notice_hint(&mut self, message: String) {
+        self.error = None;
+        self.notice = Some(message);
+    }
+
+    fn open_file_op_dialog(&mut self, kind: FileOpKind) {
+        if self.file_op_dialog.is_some()
+            || self.conflict_dialog.is_some()
+            || self.planning_file_op.is_some()
+            || self.file_op_running.is_some()
+        {
+            return;
+        }
+        self.file_op_errors.clear();
+        if !self.destination_open {
+            self.set_notice_hint(format!(
+                "Open the Destination pane (Ctrl+Right) before using {}.",
+                kind.verb()
+            ));
+            return;
+        }
+        let Some(destination) = self.destination.root.clone() else {
+            self.set_notice_hint(
+                "The Destination pane has no folder to receive items.".to_string(),
+            );
+            return;
+        };
+        let sources = self.source_selection_paths();
+        if sources.is_empty() {
+            self.set_notice_hint(format!(
+                "Select a Source item to {}.",
+                kind.verb().to_lowercase()
+            ));
+            return;
+        }
+        self.error = None;
+        self.notice = None;
+        self.file_op_return_focus = self.ctx.memory(|memory| memory.focused());
+        self.file_op_dialog = Some(FileOpDialogState {
+            kind,
+            sources,
+            destination,
+            focus_default: true,
+        });
+    }
+
+    fn restore_file_op_focus(&mut self, ctx: &Context) {
+        let id = self.file_op_return_focus.take();
+        self.restore_focus_id(ctx, id);
     }
 
     /// Recompute the cached row index after a fold/rebuild. Keyboard movement
@@ -1592,8 +1942,8 @@ impl RipSawApp {
                     wake,
                 });
                 self.browse_mode = false;
-                self.browse_pending_filter = None;
-                self.cancel_browse_pending();
+                self.source.pending_filter = None;
+                self.source.cancel_pending();
                 self.record_history();
                 #[cfg(feature = "perf-instrument")]
                 crate::perf::log(
@@ -1771,17 +2121,17 @@ impl RipSawApp {
         match canonical_root(&raw) {
             Ok(root) => {
                 self.root = root.display().to_string();
-                self.browse_root = Some(root.clone());
-                self.browse_history = vec![root];
-                self.browse_history_index = 0;
-                self.browse_entries.clear();
-                self.browse_loaded = false;
-                self.browse_read_errors = 0;
-                self.browse_error = None;
-                self.browse_load_error = None;
-                self.request_browse_refresh(self.browse_filter_key());
+                self.source.root = Some(root.clone());
+                self.source.history = vec![root];
+                self.source.history_index = 0;
+                self.source.entries.clear();
+                self.source.loaded = false;
+                self.source.read_errors = 0;
+                self.source.error = None;
+                self.source.load_error = None;
+                self.request_pane_refresh(PaneId::Source);
             }
-            Err(message) => self.browse_error = Some(message),
+            Err(message) => self.source.error = Some(message),
         }
     }
 
@@ -1791,15 +2141,16 @@ impl RipSawApp {
         let raw = strip_quotes(self.root.trim()).to_owned();
         match canonical_root(&raw) {
             Ok(root) => {
-                if self.browse_root.is_none() {
-                    self.browse_route_to(root, BrowseHistoryAction::Reset, true);
-                } else if self.browse_root.as_deref() == Some(root.as_path()) {
-                    self.browse_route_to(root, BrowseHistoryAction::Keep, true);
+                let action = if self.source.root.is_none() {
+                    BrowseHistoryAction::Reset
+                } else if self.source.root.as_deref() == Some(root.as_path()) {
+                    BrowseHistoryAction::Keep
                 } else {
-                    self.browse_route_to(root, BrowseHistoryAction::Push, true);
-                }
+                    BrowseHistoryAction::Push
+                };
+                self.route_pane_to(PaneId::Source, root, action, true);
             }
-            Err(message) => self.browse_error = Some(message),
+            Err(message) => self.source.error = Some(message),
         }
     }
 
@@ -1825,7 +2176,7 @@ impl RipSawApp {
         self.scroll_to_top = false;
         self.suggestions.result_extensions.clear();
         self.browse_mode = true;
-        self.browse_pending_filter = None;
+        self.source.pending_filter = None;
         self.activate_browse_scope();
     }
 
@@ -1833,192 +2184,36 @@ impl RipSawApp {
         let raw = strip_quotes(self.root.trim()).to_owned();
         match canonical_root(&raw) {
             Ok(root) => {
-                let action = if self.browse_root.is_none() {
+                let action = if self.source.root.is_none() {
                     BrowseHistoryAction::Reset
-                } else if self.browse_root.as_deref() == Some(root.as_path()) {
+                } else if self.source.root.as_deref() == Some(root.as_path()) {
                     BrowseHistoryAction::Keep
                 } else {
                     BrowseHistoryAction::Push
                 };
-                self.browse_route_to(root, action, true);
+                self.route_pane_to(PaneId::Source, root, action, true);
             }
-            Err(message) => self.browse_error = Some(message),
+            Err(message) => self.source.error = Some(message),
         }
     }
 
-    fn browse_route_to(
-        &mut self,
-        path: PathBuf,
-        mut action: BrowseHistoryAction,
-        force_refresh: bool,
-    ) {
-        let changed = self.browse_root.as_deref() != Some(path.as_path());
-        self.browse_error = None;
-        if self.browse_root.is_none() && action == BrowseHistoryAction::Keep {
-            action = BrowseHistoryAction::Reset;
-        }
-        if changed {
-            match action {
-                BrowseHistoryAction::Push => self.browse_push_history(path.clone()),
-                BrowseHistoryAction::Keep => {}
-                BrowseHistoryAction::Reset => {
-                    self.browse_history = vec![path.clone()];
-                    self.browse_history_index = 0;
-                }
-            }
-            self.browse_root = Some(path.clone());
-            self.browse_entries.clear();
-            self.browse_loaded = false;
-            self.browse_read_errors = 0;
-            self.browse_selection = None;
-            self.browse_scroll_to_top = true;
-            // A File name query belongs to the folder where it was typed.
-            // Entering, going Up, using history, or picking a new scope should
-            // show the new folder unfiltered; Refresh keeps the current query.
-            self.file_name.clear();
-        } else if action == BrowseHistoryAction::Reset {
-            self.browse_history = vec![path.clone()];
-            self.browse_history_index = 0;
-        }
-        self.root = path.display().to_string();
-        if changed || force_refresh {
-            self.request_browse_refresh(self.browse_filter_key());
-        }
-    }
-
-    fn browse_push_history(&mut self, path: PathBuf) {
-        if self.browse_history.is_empty() {
-            self.browse_history.push(path);
-            self.browse_history_index = 0;
-            return;
-        }
-        let keep = (self.browse_history_index + 1).min(self.browse_history.len());
-        self.browse_history.truncate(keep);
-        if self.browse_history.last() != Some(&path) {
-            self.browse_history.push(path);
-        }
-        self.browse_history_index = self.browse_history.len().saturating_sub(1);
-    }
-
-    fn browse_go_up(&mut self) {
-        let Some(root) = self.browse_root.as_ref() else {
-            return;
-        };
-        let Some(parent) = root.parent().map(Path::to_path_buf) else {
-            return;
-        };
-        self.browse_route_to(parent, BrowseHistoryAction::Push, true);
-    }
-
+    #[cfg(test)]
     fn browse_go_back(&mut self) {
-        if self.browse_history_index == 0 || self.browse_history.is_empty() {
-            return;
-        }
-        let index = self.browse_history_index - 1;
-        let path = self.browse_history[index].clone();
-        self.browse_history_index = index;
-        self.browse_route_to(path, BrowseHistoryAction::Keep, true);
-    }
-
-    fn browse_go_forward(&mut self) {
-        if self.browse_history_index + 1 >= self.browse_history.len() {
-            return;
-        }
-        let index = self.browse_history_index + 1;
-        let path = self.browse_history[index].clone();
-        self.browse_history_index = index;
-        self.browse_route_to(path, BrowseHistoryAction::Keep, true);
+        self.pane_go_back(PaneId::Source);
     }
 
     fn refresh_browse_now(&mut self) {
-        if self.browse_root.is_none() {
-            self.activate_browse_scope();
-            return;
-        }
-        self.request_browse_refresh(self.browse_filter_key());
-    }
-
-    fn cancel_browse_pending(&mut self) {
-        if let Some(pending) = self.browse_pending.take() {
-            pending.cancel.store(true, AtomicOrdering::Relaxed);
-        }
-    }
-
-    fn request_browse_refresh(&mut self, filters: BrowseFilterKey) {
-        self.cancel_browse_pending();
-        self.browse_pending_filter = None;
-        self.browse_applied_filters = Some(filters.clone());
-        let Some(root) = self.browse_root.clone() else {
-            return;
-        };
-        let plan = match BrowsePlan::new(filters.options(root)) {
-            Ok(plan) => plan,
-            Err(err) => {
-                self.browse_load_error = Some(err.to_string());
-                return;
-            }
-        };
-        self.browse_load_error = None;
-        let (sender, receiver) = mpsc::channel();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let worker_cancel = cancel.clone();
-        let wake = Wakeup::new(&self.ctx);
-        let worker_wake = wake.clone();
-        let spawned = std::thread::Builder::new()
-            .name("RipSaw-browse".to_string())
-            .spawn(move || {
-                let listing = plan.list(&worker_cancel);
-                if sender.send(listing).is_ok() {
-                    worker_wake.notify();
-                }
-            });
-        match spawned {
-            Ok(_) => {
-                self.browse_pending = Some(BrowsePending {
-                    receiver,
-                    cancel,
-                    wake,
-                });
-            }
-            Err(err) => {
-                self.browse_load_error =
-                    Some(format!("Could not start the folder listing worker: {err}"));
-            }
-        }
+        self.refresh_pane_now(PaneId::Source);
     }
 
     fn sync_browse_filters(&mut self, ctx: &Context, now: Instant) {
-        if !self.browse_mode || self.browse_root.is_none() {
-            return;
+        if self.browse_mode && self.source.root.is_some() {
+            let current = self.browse_filter_key();
+            self.source.sync_filters(ctx, now, current);
         }
-        let current = self.browse_filter_key();
-        if self.browse_applied_filters.as_ref() == Some(&current) {
-            self.browse_pending_filter = None;
-            return;
-        }
-        if let Some((pending, due)) = &self.browse_pending_filter {
-            if *pending == current {
-                if now >= *due {
-                    let filter = pending.clone();
-                    self.browse_pending_filter = None;
-                    self.request_browse_refresh(filter);
-                } else {
-                    ctx.request_repaint_after(*due - now);
-                }
-                return;
-            }
-        }
-        let immediate = match &self.browse_applied_filters {
-            Some(applied) => !applied.non_text_eq(&current),
-            None => true,
-        };
-        if immediate {
-            self.browse_pending_filter = None;
-            self.request_browse_refresh(current);
-        } else {
-            let due = now + Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS);
-            self.browse_pending_filter = Some((current, due));
-            ctx.request_repaint_after(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS));
+        if self.destination.root.is_some() {
+            let current = self.destination_filter_key();
+            self.destination.sync_filters(ctx, now, current);
         }
     }
 
@@ -2037,72 +2232,33 @@ impl RipSawApp {
         self.search_hidden = false;
         self.respect_gitignore = true;
         self.exclude_binary = true;
-        if changed && self.browse_mode && self.browse_root.is_some() {
-            self.request_browse_refresh(self.browse_filter_key());
+        if changed {
+            if self.browse_mode && self.source.root.is_some() {
+                self.request_pane_refresh(PaneId::Source);
+            }
+            if self.destination.root.is_some() {
+                self.request_pane_refresh(PaneId::Destination);
+            }
         }
     }
 
     fn poll_browse(&mut self) {
-        let Some(pending) = self.browse_pending.take() else {
-            return;
-        };
-        let mut result = pending.receiver.try_recv();
-        if let Err(TryRecvError::Empty) = &result {
-            // Clear the wake flag only after observing an empty queue, then
-            // re-check so a listing sent during the clear cannot be missed.
-            pending.wake.clear();
-            result = pending.receiver.try_recv();
-        }
-        match result {
-            Ok(listing) => self.apply_browse_listing(listing),
-            Err(TryRecvError::Empty) => {
-                self.browse_pending = Some(pending);
-            }
-            Err(TryRecvError::Disconnected) => self.browse_worker_stopped(),
-        }
+        self.source.poll();
+        self.destination.poll();
     }
 
-    fn browse_worker_stopped(&mut self) {
-        self.browse_loaded = true;
-        self.browse_read_errors = 0;
-        self.browse_load_error =
-            Some("The folder listing worker stopped unexpectedly.".to_string());
-    }
-
-    fn apply_browse_listing(&mut self, listing: BrowseListing) {
-        let previous_index = self.browse_selection.as_ref().and_then(|selected| {
-            self.browse_entries
-                .iter()
-                .position(|entry| &entry.path == selected)
-        });
-        self.browse_entries = listing.entries;
-        self.browse_read_errors = listing.errors;
-        self.browse_loaded = true;
-        self.sort_browse_entries();
-        if let Some(selected) = &self.browse_selection {
-            if !self
-                .browse_entries
-                .iter()
-                .any(|entry| &entry.path == selected)
-            {
-                self.browse_selection = previous_index.and_then(|index| {
-                    (!self.browse_entries.is_empty()).then(|| {
-                        self.browse_entries[index.min(self.browse_entries.len() - 1)]
-                            .path
-                            .clone()
-                    })
-                });
-            }
-        }
-    }
-
+    #[cfg(test)]
     fn sort_browse_entries(&mut self) {
-        sort_browse_entries(&mut self.browse_entries, self.browse_sort);
+        self.source.sort_entries();
     }
 
     fn activate_browse_path(&mut self, path: &Path, is_dir: bool, binary: bool) {
+        self.activate_pane_path(PaneId::Source, path, is_dir, binary);
+    }
+
+    fn activate_pane_path(&mut self, id: PaneId, path: &Path, is_dir: bool, binary: bool) {
         if is_dir {
-            self.browse_route_to(path.to_path_buf(), BrowseHistoryAction::Push, true);
+            self.route_pane_to(id, path.to_path_buf(), BrowseHistoryAction::Push, true);
         } else if binary {
             self.open_default_path(path);
         } else {
@@ -2111,44 +2267,46 @@ impl RipSawApp {
     }
 
     fn open_browse_selection(&mut self) {
-        let Some(selected) = self.browse_selection.clone() else {
+        let Some(selected) = self.source.selection.clone() else {
             return;
         };
         let Some(entry) = self
-            .browse_entries
+            .source
+            .entries
             .iter()
             .find(|entry| entry.path == selected)
             .cloned()
         else {
-            self.browse_selection = None;
+            self.source.selection = None;
             return;
         };
         self.activate_browse_path(&entry.path, entry.is_dir, entry.binary);
     }
 
     fn handle_browse_shortcuts(&mut self, ctx: &Context) {
-        if !self.browse_mode {
+        let id = self.active_pane;
+        let active_browse = match id {
+            PaneId::Source => self.browse_mode,
+            PaneId::Destination => self.destination_open,
+        };
+        if !active_browse {
             return;
         }
-        let (refresh, up, back, forward) = ctx.input(|input| {
+        let (up, back, forward) = ctx.input(|input| {
             (
-                input.key_pressed(Key::F5),
                 input.modifiers.alt && input.key_pressed(Key::ArrowUp),
                 input.modifiers.alt && input.key_pressed(Key::ArrowLeft),
                 input.modifiers.alt && input.key_pressed(Key::ArrowRight),
             )
         });
-        if refresh {
-            self.refresh_browse_now();
-        }
         if up {
-            self.browse_go_up();
+            self.pane_go_up(id);
         }
         if back {
-            self.browse_go_back();
+            self.pane_go_back(id);
         }
         if forward {
-            self.browse_go_forward();
+            self.pane_go_forward(id);
         }
     }
 
@@ -2208,98 +2366,6 @@ impl RipSawApp {
         }
         self.rebuild_rows();
         self.sync_result_selection_row();
-    }
-
-    /// Apply keyboard commands for the focused Browse table. Navigation that
-    /// can replace the entry list is returned for the caller to run after the
-    /// table has painted.
-    fn handle_browse_list_keys(
-        &mut self,
-        ui: &Ui,
-        page_rows: usize,
-        list_gained_focus: bool,
-    ) -> BrowseListAction {
-        let mut action = BrowseListAction::default();
-        if self.browse_entries.is_empty() {
-            return action;
-        }
-        let mut index = self
-            .browse_selection
-            .as_ref()
-            .and_then(|selected| {
-                self.browse_entries
-                    .iter()
-                    .position(|entry| &entry.path == selected)
-            })
-            .unwrap_or(0);
-        if list_gained_focus || self.browse_selection.is_none() {
-            action.scroll_to = Some(index);
-        }
-        self.browse_selection = Some(self.browse_entries[index].path.clone());
-
-        let keys = list_key_input(ui);
-        let page = page_rows.max(1);
-        let last = self.browse_entries.len() - 1;
-        let mut moved = false;
-
-        if keys.up {
-            if index == 0 {
-                self.request_input_focus(FocusField::In, FocusPlacement::Keep);
-                return action;
-            }
-            index -= 1;
-            moved = true;
-        } else if keys.down {
-            if index < last {
-                index += 1;
-                moved = true;
-            }
-        } else if keys.page_up {
-            let target = index.saturating_sub(page);
-            moved = target != index;
-            index = target;
-        } else if keys.page_down {
-            let target = (index + page).min(last);
-            moved = target != index;
-            index = target;
-        } else if keys.home {
-            moved = index != 0;
-            index = 0;
-        } else if keys.end {
-            moved = index != last;
-            index = last;
-        } else if keys.left {
-            action.go_up = true;
-            return action;
-        } else if keys.right {
-            let entry = &self.browse_entries[index];
-            if entry.is_dir {
-                action.activate = Some(BrowseActivation {
-                    path: entry.path.clone(),
-                    is_dir: true,
-                    binary: entry.binary,
-                });
-            }
-            return action;
-        } else if keys.enter {
-            let entry = &self.browse_entries[index];
-            action.activate = Some(BrowseActivation {
-                path: entry.path.clone(),
-                is_dir: entry.is_dir,
-                binary: entry.binary,
-            });
-            return action;
-        } else if !keys.text.is_empty() {
-            self.file_name.push_str(&keys.text);
-            self.request_input_focus(FocusField::FileName, FocusPlacement::CaretEnd);
-            return action;
-        }
-
-        if moved {
-            self.browse_selection = Some(self.browse_entries[index].path.clone());
-            action.scroll_to = Some(index);
-        }
-        action
     }
 
     /// Apply keyboard commands for the focused search-results list. Returns an
@@ -2593,56 +2659,74 @@ impl RipSawApp {
                         .color(palette.text_strong),
                 );
                 ui.add_space(SPACE_2);
-                ui.columns(2, |columns| {
-                    shortcut_section(
-                        &mut columns[0],
-                        "Panes",
-                        &[
-                            ("Ctrl+F / Ctrl+L", "Focus Find / In"),
-                            ("Ctrl+Shift+F", "Open or focus Filters"),
-                            ("F6 / Shift+F6", "Next / previous focus stop"),
-                            ("Ctrl+, / F1", "Preferences / shortcuts"),
-                            ("Esc", "Back or cancel"),
-                        ],
-                        &palette,
-                    );
-                    shortcut_section(
-                        &mut columns[0],
-                        "Browse",
-                        &[
-                            ("Enter / Right", "Open file / enter folder"),
-                            ("Left / Alt+Up", "Parent folder"),
-                            ("Alt+Left / Right", "Back / forward"),
-                            ("F5", "Refresh folder"),
-                            ("Ctrl+1 / 2 / 3", "Sort Name / Modified / Size"),
-                        ],
-                        &palette,
-                    );
-                    shortcut_section(
-                        &mut columns[1],
-                        "Lists",
-                        &[
-                            ("Up / Down", "Move selection; Up at first returns"),
-                            ("PageUp / PageDown", "Move one page"),
-                            ("Home / End", "First / last row"),
-                            ("Enter / Space", "Open / fold result header"),
-                            ("Left / Right", "Parent or collapse / expand"),
-                            ("Type text", "Search from a list"),
-                        ],
-                        &palette,
-                    );
-                    shortcut_section(
-                        &mut columns[1],
-                        "Text fields",
-                        &[
-                            ("Enter", "Run search or commit folder"),
-                            ("Down", "Enter the visible list"),
-                            ("Tab / Shift+Tab", "Accept suggestion / move focus"),
-                            ("Esc", "Dismiss suggestion"),
-                        ],
-                        &palette,
-                    );
-                });
+                let scroll_height = (ctx.screen_rect().height() - 140.0).max(120.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("shortcuts_scroll")
+                    .max_height(scroll_height)
+                    .show(ui, |ui| {
+                        ui.columns(2, |columns| {
+                            shortcut_section(
+                                &mut columns[0],
+                                "Panes",
+                                &[
+                                    ("Ctrl+F / Ctrl+L", "Focus Find / In"),
+                                    ("Ctrl+Shift+L", "Focus Destination path"),
+                                    ("Ctrl+Shift+F", "Open or focus Filters"),
+                                    ("Ctrl+Right / Ctrl+Left", "Open / close Destination pane"),
+                                    ("Ctrl+Tab / Ctrl+Shift+Tab", "Next / previous focus stop"),
+                                    ("Ctrl+, / F1", "Preferences / shortcuts"),
+                                    ("Esc", "Back or cancel"),
+                                ],
+                                &palette,
+                            );
+                            shortcut_section(
+                                &mut columns[0],
+                                "Browse",
+                                &[
+                                    ("Enter / Right", "Open file / enter folder"),
+                                    ("Left / Alt+Up", "Parent folder"),
+                                    ("Alt+Left / Alt+Right", "Back / forward"),
+                                    ("Ctrl+R", "Refresh the active folder"),
+                                    ("Tab / Shift+Tab", "Switch Source / Destination list"),
+                                    ("Ctrl+1 / 2 / 3", "Sort Name / Modified / Size"),
+                                ],
+                                &palette,
+                            );
+                            shortcut_section(
+                                &mut columns[1],
+                                "Lists",
+                                &[
+                                    ("Up / Down", "Move selection; Up at first returns"),
+                                    ("PageUp / PageDown", "Move one page"),
+                                    ("Home / End", "First / last row"),
+                                    ("Enter / Space", "Open / fold result header"),
+                                    ("Left / Right", "Parent or collapse / expand"),
+                                    ("Type text", "Filter Source / select in Destination"),
+                                ],
+                                &palette,
+                            );
+                            shortcut_section(
+                                &mut columns[1],
+                                "Files",
+                                &[
+                                    ("F5", "Copy Source selection to Destination"),
+                                    ("F6", "Move Source selection to Destination"),
+                                ],
+                                &palette,
+                            );
+                            shortcut_section(
+                                &mut columns[1],
+                                "Text fields",
+                                &[
+                                    ("Enter", "Run search or commit folder"),
+                                    ("Down", "Enter the visible list"),
+                                    ("Tab / Shift+Tab", "Accept suggestion / move focus"),
+                                    ("Esc", "Dismiss suggestion"),
+                                ],
+                                &palette,
+                            );
+                        });
+                    });
                 ui.add_space(SPACE_1);
                 ui.label(
                     RichText::new(
@@ -2655,6 +2739,659 @@ impl RipSawApp {
         if response.should_close() {
             self.shortcuts_open = false;
             self.restore_shortcuts_return_focus(ctx);
+        }
+    }
+
+    fn poll_file_op(&mut self) {
+        if self.planning_file_op.is_some() {
+            let received = self
+                .planning_file_op
+                .as_ref()
+                .expect("planning operation checked above")
+                .receiver
+                .try_recv();
+            match received {
+                Ok(result) => {
+                    if let Some(planning) = self.planning_file_op.take() {
+                        self.finish_file_op_planning(planning, result);
+                    }
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => {
+                    self.planning_file_op = None;
+                    self.error =
+                        Some("The file operation planner stopped unexpectedly.".to_string());
+                    self.notice = None;
+                    let ctx = self.ctx.clone();
+                    self.restore_file_op_focus(&ctx);
+                }
+            }
+            return;
+        }
+        let mut done = None;
+        if let Some(running) = self.file_op_running.as_mut() {
+            loop {
+                match running.receiver.try_recv() {
+                    Ok(OperationEvent::Progress(progress)) => running.progress = progress,
+                    Ok(OperationEvent::Done(summary)) => {
+                        done = Some(summary);
+                        break;
+                    }
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Disconnected) => {
+                        done = Some(fileops::OperationSummary {
+                            kind: running.kind,
+                            cancelled: false,
+                            copied: 0,
+                            moved: 0,
+                            skipped: 0,
+                            failed: 1,
+                            top_level_targets: Vec::new(),
+                            errors: vec![fileops::OpError {
+                                path: running.destination.clone(),
+                                message: "The file operation worker stopped unexpectedly."
+                                    .to_string(),
+                            }],
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(summary) = done {
+            if let Some(running) = self.file_op_running.take() {
+                self.finish_file_op(running, summary);
+            }
+        }
+    }
+
+    fn finish_file_op(&mut self, running: RunningFileOp, summary: fileops::OperationSummary) {
+        if self.destination.root.is_some() {
+            if self.destination_open
+                && self.destination.root.as_deref() == Some(running.destination.as_path())
+            {
+                if let Some(target) = summary.top_level_targets.first().cloned() {
+                    self.destination.select_after_refresh = Some(target);
+                }
+            }
+            self.request_pane_refresh(PaneId::Destination);
+        }
+        // Do not disturb a running search's results view. A Source browse
+        // listing may have lost (or gained) items and is refreshed.
+        if self.browse_mode && self.source.root.is_some() {
+            self.request_pane_refresh(PaneId::Source);
+        }
+        let label = if summary.cancelled {
+            format!("{} cancelled", summary.kind.verb())
+        } else {
+            format!("{} complete", summary.kind.verb())
+        };
+        self.notice = Some(format!(
+            "{label} — copied {}, moved {}, skipped {}, failed {}",
+            summary.copied, summary.moved, summary.skipped, summary.failed
+        ));
+        self.error = None;
+        self.file_op_errors = summary
+            .errors
+            .iter()
+            .map(|error| format!("{}: {}", fileops::display_path(&error.path), error.message))
+            .collect();
+        let ctx = self.ctx.clone();
+        self.restore_file_op_focus(&ctx);
+    }
+
+    fn start_operation(&mut self, plan: OperationPlan, kind: FileOpKind) {
+        let destination = plan.destination.clone();
+        let total_items = plan.total_items;
+        let total_bytes = plan.total_bytes;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let wakeup = Wakeup::new(&self.ctx);
+        let wake: fileops::Wake = Arc::new(move || wakeup.notify());
+        match fileops::spawn_operation(plan, cancel.clone(), Some(wake)) {
+            Ok(receiver) => {
+                self.file_op_errors.clear();
+                self.notice = None;
+                self.error = None;
+                self.file_op_running = Some(RunningFileOp {
+                    receiver,
+                    cancel,
+                    kind,
+                    destination,
+                    progress: fileops::OperationProgress {
+                        current: String::new(),
+                        items_done: 0,
+                        items_total: total_items,
+                        bytes_done: 0,
+                        bytes_total: total_bytes,
+                    },
+                    focus_cancel: true,
+                });
+            }
+            Err(err) => {
+                self.error = Some(err);
+                self.notice = None;
+                let ctx = self.ctx.clone();
+                self.restore_file_op_focus(&ctx);
+            }
+        }
+    }
+
+    /// Start guard validation and conflict pre-scan on a worker so a slow or
+    /// network destination cannot block the UI.
+    fn confirm_file_op(&mut self, dialog: FileOpDialogState) {
+        let kind = dialog.kind;
+        let sources = dialog.sources;
+        let destination = dialog.destination;
+        let plan_sources = sources.clone();
+        let plan_destination = destination.clone();
+        let (sender, receiver) = mpsc::channel();
+        let wakeup = Wakeup::new(&self.ctx);
+        let wake = move || wakeup.notify();
+        let spawned = std::thread::Builder::new()
+            .name("RipSaw-fileop-plan".to_string())
+            .spawn(move || {
+                let result = fileops::validate_request(kind, &plan_sources, &plan_destination).map(
+                    |validation| {
+                        let conflicts =
+                            fileops::scan_conflicts(&validation.actionable, &plan_destination);
+                        (validation, conflicts)
+                    },
+                );
+                let _ = sender.send(result);
+                wake();
+            });
+        match spawned {
+            Ok(_) => {
+                self.planning_file_op = Some(PlanningFileOp {
+                    receiver,
+                    kind,
+                    destination,
+                    focus_cancel: true,
+                });
+            }
+            Err(err) => {
+                self.error = Some(format!("Could not start the file operation planner: {err}"));
+                self.notice = None;
+                let ctx = self.ctx.clone();
+                self.restore_file_op_focus(&ctx);
+            }
+        }
+    }
+
+    fn finish_file_op_planning(
+        &mut self,
+        planning: PlanningFileOp,
+        result: Result<(fileops::Validation, Vec<fileops::Conflict>), String>,
+    ) {
+        match result {
+            Ok((validation, conflicts)) => {
+                if validation.actionable.is_empty() {
+                    self.error = None;
+                    self.notice = Some(validation.noop_messages.join(" "));
+                    let ctx = self.ctx.clone();
+                    self.restore_file_op_focus(&ctx);
+                    return;
+                }
+                if conflicts.is_empty() {
+                    let plan = fileops::plan_operation(
+                        planning.kind,
+                        &validation.actionable,
+                        &planning.destination,
+                        &[],
+                        &HashMap::new(),
+                    );
+                    self.start_operation(plan, planning.kind);
+                } else {
+                    self.conflict_dialog = Some(ConflictDialogState {
+                        kind: planning.kind,
+                        sources: validation.actionable,
+                        destination: planning.destination,
+                        conflicts,
+                        index: 0,
+                        decisions: HashMap::new(),
+                        apply_all: false,
+                        focus_default: true,
+                    });
+                }
+            }
+            Err(message) => {
+                self.error = Some(message);
+                self.notice = None;
+                let ctx = self.ctx.clone();
+                self.restore_file_op_focus(&ctx);
+            }
+        }
+    }
+
+    fn apply_conflict_choice(&mut self, mut dialog: ConflictDialogState, choice: ConflictChoice) {
+        let Some(current) = dialog.conflicts.get(dialog.index).cloned() else {
+            self.conflict_dialog = None;
+            return;
+        };
+        dialog.decisions.insert(current.target, choice);
+        if dialog.apply_all {
+            for conflict in dialog.conflicts.iter().skip(dialog.index + 1) {
+                dialog.decisions.insert(conflict.target.clone(), choice);
+            }
+            dialog.index = dialog.conflicts.len();
+        } else {
+            dialog.index += 1;
+        }
+        if dialog.index >= dialog.conflicts.len() {
+            let plan = fileops::plan_operation(
+                dialog.kind,
+                &dialog.sources,
+                &dialog.destination,
+                &dialog.conflicts,
+                &dialog.decisions,
+            );
+            self.start_operation(plan, dialog.kind);
+        } else {
+            dialog.focus_default = true;
+            self.conflict_dialog = Some(dialog);
+        }
+    }
+
+    fn render_file_op_dialogs(&mut self, ctx: &Context) {
+        if self.planning_file_op.is_some() {
+            self.render_file_op_planning(ctx);
+        } else if self.file_op_running.is_some() {
+            self.render_file_op_progress(ctx);
+        } else if self.conflict_dialog.is_some() {
+            self.render_conflict_dialog(ctx);
+        } else if self.file_op_dialog.is_some() {
+            self.render_confirm_dialog(ctx);
+        }
+    }
+
+    fn render_file_op_planning(&mut self, ctx: &Context) {
+        let Some(planning) = self.planning_file_op.as_ref() else {
+            return;
+        };
+        let palette = self.palette;
+        let kind = planning.kind;
+        let focus_cancel = planning.focus_cancel;
+        let mut cancel = false;
+        let _modal = egui::Modal::new(Id::new("fileop_planning_modal"))
+            .frame(file_op_modal_frame(&palette))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    RichText::new(format!("Checking {} destination…", kind.verb()))
+                        .font(widgets::ui_font(FONT_TITLE))
+                        .color(palette.text_strong),
+                );
+                ui.add_space(SPACE_2);
+                ui.horizontal(|ui| {
+                    widgets::progress_indicator(ui, 18.0, palette.accent);
+                    ui.label(
+                        RichText::new("Checking for existing items…")
+                            .font(widgets::ui_font(FONT_UI))
+                            .color(palette.muted),
+                    );
+                });
+                ui.add_space(SPACE_3);
+                ui.horizontal(|ui| {
+                    let response = widgets::sized_button(
+                        ui,
+                        "Cancel",
+                        ButtonRole::Secondary,
+                        true,
+                        &palette,
+                        Some("Cancel (Esc)"),
+                    );
+                    if focus_cancel {
+                        response.request_focus();
+                    }
+                    let cancel_focused = response.has_focus();
+                    let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                    if widgets::activated(ui, &response) || (enter && cancel_focused) {
+                        cancel = true;
+                    }
+                });
+            });
+        if cancel {
+            if let Some(planning) = self.planning_file_op.take() {
+                self.notice = Some(format!("{} cancelled.", planning.kind.verb()));
+                let ctx = self.ctx.clone();
+                self.restore_file_op_focus(&ctx);
+            }
+        } else if let Some(planning) = self.planning_file_op.as_mut() {
+            if focus_cancel {
+                planning.focus_cancel = false;
+            }
+        }
+    }
+
+    fn render_confirm_dialog(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.file_op_dialog.take() else {
+            return;
+        };
+        let palette = self.palette;
+        let kind = dialog.kind;
+        let mut confirm = false;
+        let mut cancel = false;
+        let modal = egui::Modal::new(Id::new("fileop_confirm_modal"))
+            .frame(file_op_modal_frame(&palette))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                ui.label(
+                    RichText::new(format!(
+                        "{} {}",
+                        kind.verb(),
+                        if dialog.sources.len() == 1 {
+                            "item"
+                        } else {
+                            "items"
+                        }
+                    ))
+                    .font(widgets::ui_font(FONT_TITLE))
+                    .color(palette.text_strong),
+                );
+                ui.add_space(SPACE_2);
+                ui.label(
+                    RichText::new("Source")
+                        .font(widgets::ui_font(FONT_SMALL))
+                        .color(palette.muted),
+                );
+                for source in &dialog.sources {
+                    ui.add(
+                        Label::new(
+                            RichText::new(fileops::display_path(source))
+                                .font(widgets::ui_font(FONT_UI))
+                                .color(palette.text),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                }
+                ui.add_space(SPACE_2);
+                ui.label(
+                    RichText::new("Destination folder")
+                        .font(widgets::ui_font(FONT_SMALL))
+                        .color(palette.muted),
+                );
+                ui.add(
+                    Label::new(
+                        RichText::new(fileops::display_path(&dialog.destination))
+                            .font(widgets::ui_font(FONT_UI))
+                            .color(palette.text),
+                    )
+                    .wrap()
+                    .selectable(false),
+                );
+                ui.add_space(SPACE_3);
+                ui.horizontal(|ui| {
+                    let action = widgets::sized_button(
+                        ui,
+                        kind.verb(),
+                        ButtonRole::Primary,
+                        true,
+                        &palette,
+                        Some("Confirm (Enter)"),
+                    );
+                    let cancel_response = widgets::sized_button(
+                        ui,
+                        "Cancel",
+                        ButtonRole::Secondary,
+                        true,
+                        &palette,
+                        Some("Cancel (Esc)"),
+                    );
+                    if dialog.focus_default {
+                        action.request_focus();
+                        dialog.focus_default = false;
+                    }
+                    let action_focused = action.has_focus();
+                    let cancel_focused = cancel_response.has_focus();
+                    let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                    if widgets::activated(ui, &action)
+                        || (enter && !action_focused && !cancel_focused)
+                    {
+                        confirm = true;
+                    }
+                    if widgets::activated(ui, &cancel_response) || (enter && cancel_focused) {
+                        cancel = true;
+                    }
+                });
+            });
+        if modal.should_close() && !confirm {
+            cancel = true;
+        }
+        if confirm {
+            self.confirm_file_op(dialog);
+        } else if cancel {
+            self.notice = Some(format!("{} cancelled.", kind.verb()));
+            self.file_op_dialog = None;
+            self.restore_file_op_focus(ctx);
+        } else {
+            self.file_op_dialog = Some(dialog);
+        }
+    }
+
+    fn render_conflict_dialog(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.conflict_dialog.take() else {
+            return;
+        };
+        let palette = self.palette;
+        let kind = dialog.kind;
+        let mut choice: Option<ConflictChoice> = None;
+        let mut cancel = false;
+        let modal = egui::Modal::new(Id::new("fileop_conflict_modal"))
+            .frame(file_op_modal_frame(&palette))
+            .show(ctx, |ui| {
+                ui.set_width(520.0);
+                let total = dialog.conflicts.len();
+                ui.label(
+                    RichText::new("Destination already contains this item")
+                        .font(widgets::ui_font(FONT_TITLE))
+                        .color(palette.text_strong),
+                );
+                ui.add_space(SPACE_2);
+                if let Some(conflict) = dialog.conflicts.get(dialog.index) {
+                    ui.label(
+                        RichText::new(format!("Conflict {} of {}", dialog.index + 1, total))
+                            .font(widgets::ui_font(FONT_SMALL))
+                            .color(palette.muted),
+                    );
+                    ui.add_space(SPACE_1);
+                    ui.label(
+                        RichText::new("Source")
+                            .font(widgets::ui_font(FONT_SMALL))
+                            .color(palette.muted),
+                    );
+                    ui.add(
+                        Label::new(
+                            RichText::new(fileops::display_path(&conflict.source))
+                                .font(widgets::ui_font(FONT_UI))
+                                .color(palette.text),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                    ui.add_space(SPACE_1);
+                    ui.label(
+                        RichText::new("Existing destination item")
+                            .font(widgets::ui_font(FONT_SMALL))
+                            .color(palette.muted),
+                    );
+                    ui.add(
+                        Label::new(
+                            RichText::new(fileops::display_path(&conflict.target))
+                                .font(widgets::ui_font(FONT_UI))
+                                .color(palette.text),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                }
+                ui.add_space(SPACE_2);
+                let chip_rect = Rect::from_min_size(
+                    Pos2::new(ui.cursor().left(), ui.cursor().top()),
+                    Vec2::new(widgets::chip_width(ui, "Apply to all"), CHIP_HEIGHT),
+                );
+                let _ = ui.allocate_rect(chip_rect, Sense::hover());
+                let toggle = widgets::toggle_chip(
+                    ui,
+                    chip_rect,
+                    "Apply to all",
+                    dialog.apply_all,
+                    true,
+                    &palette,
+                    Some("Use this choice for every remaining conflict"),
+                );
+                if widgets::activated(ui, &toggle) {
+                    dialog.apply_all = !dialog.apply_all;
+                }
+                let toggle_focused = toggle.has_focus();
+                ui.add_space(SPACE_3);
+                ui.horizontal(|ui| {
+                    let replace = widgets::sized_button(
+                        ui,
+                        "Replace",
+                        ButtonRole::Secondary,
+                        true,
+                        &palette,
+                        Some("Overwrite the existing item"),
+                    );
+                    let skip = widgets::sized_button(
+                        ui,
+                        "Skip",
+                        ButtonRole::Primary,
+                        true,
+                        &palette,
+                        Some("Keep the existing item (safe default)"),
+                    );
+                    let cancel_response = widgets::sized_button(
+                        ui,
+                        "Cancel",
+                        ButtonRole::Secondary,
+                        true,
+                        &palette,
+                        Some("Stop the operation"),
+                    );
+                    if dialog.focus_default {
+                        skip.request_focus();
+                        dialog.focus_default = false;
+                    }
+                    let replace_focused = replace.has_focus();
+                    let skip_focused = skip.has_focus();
+                    let cancel_focused = cancel_response.has_focus();
+                    let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                    let default_enter = enter
+                        && !replace_focused
+                        && !skip_focused
+                        && !cancel_focused
+                        && !toggle_focused;
+                    if widgets::activated(ui, &replace) {
+                        choice = Some(ConflictChoice::Replace);
+                    } else if widgets::activated(ui, &skip) || default_enter {
+                        choice = Some(ConflictChoice::Skip);
+                    }
+                    if widgets::activated(ui, &cancel_response) || (enter && cancel_focused) {
+                        cancel = true;
+                    }
+                });
+            });
+        if modal.should_close() && choice.is_none() {
+            cancel = true;
+        }
+        if cancel {
+            self.notice = Some(format!("{} cancelled.", kind.verb()));
+            self.conflict_dialog = None;
+            self.restore_file_op_focus(ctx);
+        } else if let Some(choice) = choice {
+            self.apply_conflict_choice(dialog, choice);
+        } else {
+            self.conflict_dialog = Some(dialog);
+        }
+    }
+
+    fn render_file_op_progress(&mut self, ctx: &Context) {
+        let Some(running) = self.file_op_running.as_ref() else {
+            return;
+        };
+        let palette = self.palette;
+        let kind = running.kind;
+        let progress = running.progress.clone();
+        let focus_cancel = running.focus_cancel;
+        let mut cancel_requested = false;
+        let _modal = egui::Modal::new(Id::new("fileop_progress_modal"))
+            .frame(file_op_modal_frame(&palette))
+            .show(ctx, |ui| {
+                ui.set_width(460.0);
+                let title = format!("{}…", kind.verb());
+                ui.label(
+                    RichText::new(title)
+                        .font(widgets::ui_font(FONT_TITLE))
+                        .color(palette.text_strong),
+                );
+                ui.add_space(SPACE_2);
+                if !progress.current.is_empty() {
+                    ui.add(
+                        Label::new(
+                            RichText::new(&progress.current)
+                                .font(widgets::ui_font(FONT_UI))
+                                .color(palette.text),
+                        )
+                        .wrap()
+                        .selectable(false),
+                    );
+                }
+                ui.add_space(SPACE_2);
+                let total = progress.items_total.max(1);
+                let item_number = (progress.items_done + 1).min(total);
+                ui.label(
+                    RichText::new(format!(
+                        "Item {} of {}",
+                        format_count(item_number as u64),
+                        format_count(progress.items_total as u64)
+                    ))
+                    .font(widgets::ui_font(FONT_UI))
+                    .color(palette.muted),
+                );
+                let byte_text = match progress.bytes_total {
+                    Some(bytes_total) => format!(
+                        "{} of {}",
+                        format_browse_size(progress.bytes_done),
+                        format_browse_size(bytes_total)
+                    ),
+                    None => format!("{} copied", format_browse_size(progress.bytes_done)),
+                };
+                ui.label(
+                    RichText::new(byte_text)
+                        .font(widgets::ui_font(FONT_UI))
+                        .color(palette.muted),
+                );
+                ui.add_space(SPACE_3);
+                ui.horizontal(|ui| {
+                    let response = widgets::sized_button(
+                        ui,
+                        "Cancel",
+                        ButtonRole::Secondary,
+                        true,
+                        &palette,
+                        Some("Cancel the operation (Esc)"),
+                    );
+                    if focus_cancel {
+                        response.request_focus();
+                    }
+                    let cancel_focused = response.has_focus();
+                    let enter = ui.input(|input| input.key_pressed(Key::Enter));
+                    if widgets::activated(ui, &response) || (enter && cancel_focused) {
+                        cancel_requested = true;
+                    }
+                });
+            });
+        if let Some(running) = self.file_op_running.as_mut() {
+            if cancel_requested {
+                running
+                    .cancel
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            if focus_cancel {
+                running.focus_cancel = false;
+            }
         }
     }
 
@@ -2907,7 +3644,7 @@ impl RipSawApp {
             Vec2::new(OPEN_WIDTH, field_height),
         );
         let open_enabled = if self.browse_mode {
-            self.browse_selection.is_some()
+            self.source.selection.is_some()
         } else {
             self.selection.is_some()
         };
@@ -3410,18 +4147,37 @@ impl RipSawApp {
         }
     }
 
-    fn paint_summary(&self, ui: &mut Ui, rect: Rect, palette: &Palette) {
-        let content_left = rect.left() + SPACE_3;
+    fn paint_summary(
+        &self,
+        ui: &mut Ui,
+        rect: Rect,
+        palette: &Palette,
+        right_inset: f32,
+        label: Option<(&str, bool)>,
+    ) {
+        let content_left = if let Some((label, active)) = label {
+            let right = paint_pane_label(
+                ui,
+                rect.left() + SPACE_3,
+                rect.center().y,
+                label,
+                active,
+                palette,
+            );
+            right + SPACE_2
+        } else {
+            rect.left() + SPACE_3
+        };
         let active = self.active.is_some();
         let text_left = content_left + if active { SPINNER_AREA_WIDTH } else { 0.0 };
-        let max_width = (rect.right() - SPACE_3 - text_left).max(0.0);
+        let max_width = (rect.right() - SPACE_3 - right_inset - text_left).max(0.0);
         let center_y = rect.center().y;
         let font = widgets::ui_font(FONT_SUMMARY);
 
         if active {
             let indicator_rect =
                 Rect::from_center_size(Pos2::new(content_left + 7.0, center_y), Vec2::splat(14.0));
-            paint_progress_indicator(ui, indicator_rect, palette.accent);
+            widgets::paint_progress_indicator(ui, indicator_rect, palette.accent);
         }
 
         // A failed search start must not leave the previous query's summary
@@ -3541,21 +4297,44 @@ impl RipSawApp {
             callouts.push((CalloutKind::Error, error.clone()));
         }
         if self.browse_mode {
-            if let Some(error) = &self.browse_error {
+            if let Some(error) = &self.source.error {
                 callouts.push((CalloutKind::Error, error.clone()));
             }
-            if let Some(error) = &self.browse_load_error {
+            if let Some(error) = &self.source.load_error {
                 callouts.push((CalloutKind::Error, error.clone()));
             }
-            if self.browse_read_errors > 0 && !self.browse_entries.is_empty() {
+            if self.source.read_errors > 0 && !self.source.entries.is_empty() {
                 callouts.push((
                     CalloutKind::Warning,
                     format!(
                         "{} items could not be read; the list may be incomplete.",
-                        format_count(self.browse_read_errors)
+                        format_count(self.source.read_errors)
                     ),
                 ));
             }
+        }
+        if self.destination_open {
+            if let Some(error) = &self.destination.path_error {
+                callouts.push((CalloutKind::Error, error.clone()));
+            }
+            if let Some(error) = &self.destination.error {
+                callouts.push((CalloutKind::Error, error.clone()));
+            }
+            if let Some(error) = &self.destination.load_error {
+                callouts.push((CalloutKind::Error, error.clone()));
+            }
+            if self.destination.read_errors > 0 && !self.destination.entries.is_empty() {
+                callouts.push((
+                    CalloutKind::Warning,
+                    format!(
+                        "Destination: {} items could not be read; the list may be incomplete.",
+                        format_count(self.destination.read_errors)
+                    ),
+                ));
+            }
+        }
+        for error in &self.file_op_errors {
+            callouts.push((CalloutKind::Warning, error.clone()));
         }
         if let Some(notice) = &self.notice {
             callouts.push((CalloutKind::Notice, notice.clone()));
@@ -3657,627 +4436,215 @@ impl RipSawApp {
         );
     }
 
-    fn paint_browse_strip(&mut self, ui: &mut Ui, rect: Rect, palette: &Palette) {
-        let center_y = rect.center().y;
-        let right = rect.right() - SPACE_3;
-        let refresh_rect = Rect::from_min_size(
-            Pos2::new(
-                right - BROWSE_REFRESH_WIDTH,
-                center_y - CONTROL_HEIGHT * 0.5,
-            ),
-            Vec2::new(BROWSE_REFRESH_WIDTH, CONTROL_HEIGHT),
-        );
-        let up_right = refresh_rect.left() - BROWSE_ACTION_GAP;
-        let up_rect = Rect::from_min_size(
-            Pos2::new(up_right - BROWSE_UP_WIDTH, refresh_rect.top()),
-            Vec2::new(BROWSE_UP_WIDTH, CONTROL_HEIGHT),
-        );
-        let up_enabled = self
-            .browse_root
-            .as_ref()
-            .and_then(|root| root.parent())
-            .is_some();
-        let refresh_response = widgets::action_button(
-            ui,
-            refresh_rect,
-            "Refresh",
-            ButtonRole::Secondary,
-            true,
+    fn render_source_browse(&mut self, ui: &mut Ui, palette: &Palette) -> PaneActions {
+        let view = PaneUi {
             palette,
-            Some("Rescan this folder (F5)"),
-        );
-        let up_response = widgets::action_button(
-            ui,
-            up_rect,
-            "Up",
-            ButtonRole::Secondary,
-            up_enabled,
+            exclude_binary: self.exclude_binary,
+            active: self.active_pane == PaneId::Source,
+            modal_open: self.any_modal_open(),
+            filter_count: self.active_filter_count(),
+            label: PaneId::Source.label(),
+            path_editable: false,
+            path_focus: None,
+            show_chevron: true,
+            destination_open: self.destination_open,
+            chevron_tooltip: None,
+            refresh_tooltip: "Rescan this folder (Ctrl+R)",
+            up_tooltip: "Go to the parent folder (Alt+Up)",
+        };
+        self.source.render(ui, &view)
+    }
+
+    fn render_destination_pane(&mut self, ui: &mut Ui, palette: &Palette) -> PaneActions {
+        let path_focus = self.focus_request.and_then(|request| {
+            (request.field == FocusField::DestinationPath).then_some(request.placement)
+        });
+        let view = PaneUi {
             palette,
-            Some("Go to the parent folder (Alt+Up)"),
-        );
-        let refresh_clicked = widgets::activated(ui, &refresh_response);
-        let up_clicked = widgets::activated(ui, &up_response);
+            exclude_binary: self.exclude_binary,
+            active: self.active_pane == PaneId::Destination,
+            modal_open: self.any_modal_open(),
+            filter_count: self.destination_filter_count(),
+            label: PaneId::Destination.label(),
+            path_editable: true,
+            path_focus,
+            show_chevron: false,
+            destination_open: self.destination_open,
+            chevron_tooltip: None,
+            refresh_tooltip: "Rescan the Destination folder (Ctrl+R)",
+            up_tooltip: "Go to the parent folder (Alt+Up)",
+        };
+        self.destination.render(ui, &view)
+    }
 
-        let loading = self.browse_pending.is_some();
-        let content_left = rect.left() + SPACE_3;
-        let mut text_left = content_left;
-        if loading {
-            let indicator_rect =
-                Rect::from_center_size(Pos2::new(content_left + 7.0, center_y), Vec2::splat(14.0));
-            paint_progress_indicator(ui, indicator_rect, palette.accent);
-            text_left += SPINNER_AREA_WIDTH;
-        }
-
-        let reading = self.browse_entries.is_empty()
-            && !self.browse_loaded
-            && self.browse_error.is_none()
-            && self.browse_load_error.is_none();
-        let max_width = (up_rect.left() - BROWSE_ACTION_GAP - text_left).max(0.0);
-        if reading {
-            let font = widgets::ui_font(FONT_SUMMARY);
-            let galley =
-                widgets::truncated_galley(ui, "Reading folder…", &font, palette.muted, max_width);
-            ui.painter().galley(
-                Pos2::new(text_left, center_y - galley.size().y * 0.5),
-                galley,
-                palette.muted,
-            );
+    fn toggle_destination(&mut self, ctx: &Context) {
+        if self.destination_open {
+            self.close_destination(ctx);
         } else {
-            let folders = self
-                .browse_entries
-                .iter()
-                .filter(|entry| entry.is_dir)
-                .count() as u64;
-            let files = self.browse_entries.len() as u64 - folders;
-            let font = widgets::ui_font(FONT_SUMMARY);
-            let folder_tone = palette.file_types.folder;
-            let file_tone = TypeTone {
-                fg: palette.accent,
-                bg: palette.accent_soft,
-            };
-            let folder_text = format_browse_group(folders, "folder");
-            let file_text = format_browse_group(files, "file");
-            let folder_galley =
-                ui.fonts(|fonts| fonts.layout_no_wrap(folder_text, font.clone(), folder_tone.fg));
-            let file_galley =
-                ui.fonts(|fonts| fonts.layout_no_wrap(file_text, font.clone(), file_tone.fg));
-            let chip_gap = BROWSE_ACTION_GAP;
-            let total_width = browse_stat_chip_width(&folder_galley)
-                + chip_gap
-                + browse_stat_chip_width(&file_galley);
-            if total_width <= max_width {
-                let width =
-                    paint_browse_stat_chip(ui, text_left, center_y, folder_galley, folder_tone);
-                paint_browse_stat_chip(
-                    ui,
-                    text_left + width + chip_gap,
-                    center_y,
-                    file_galley,
-                    file_tone,
-                );
-            } else {
-                let text = format_browse_counts(folders, files);
-                let galley = widgets::truncated_galley(ui, &text, &font, palette.muted, max_width);
-                ui.painter().galley(
-                    Pos2::new(text_left, center_y - galley.size().y * 0.5),
-                    galley,
-                    palette.muted,
-                );
+            self.open_destination_pane(ctx);
+        }
+    }
+
+    fn apply_pane_actions(&mut self, id: PaneId, mut actions: PaneActions, ctx: &Context) {
+        if actions.path_focus_applied
+            && self
+                .focus_request
+                .is_some_and(|request| request.field == FocusField::DestinationPath)
+        {
+            self.focus_request = None;
+        }
+        if let Some(text) = actions.typed_filter.take() {
+            if id == PaneId::Source {
+                self.file_name.push_str(&text);
+                self.request_input_focus(FocusField::FileName, FocusPlacement::CaretEnd);
             }
         }
-
-        if up_clicked {
-            self.browse_go_up();
+        if actions.commit_path && id == PaneId::Destination {
+            self.commit_destination_path();
         }
-        if refresh_clicked {
-            self.refresh_browse_now();
-        }
-    }
-
-    fn render_browse(&mut self, ui: &mut Ui, palette: &Palette, summary_rect: Rect) {
-        self.paint_browse_strip(ui, summary_rect, palette);
-        ui.add_space(SPACE_1);
-        if self.browse_entries.is_empty() {
-            self.render_browse_empty(ui, palette);
-        } else {
-            self.render_browse_table(ui, palette);
-        }
-    }
-
-    fn render_browse_empty(&mut self, ui: &mut Ui, palette: &Palette) {
-        if self.browse_loaded
-            && self.browse_focus_pending
-            && !self.shortcuts_open
-            && !self.preferences_open
-        {
-            // The table had focus and the folder now has no rows to hold it.
-            // Return keyboard focus to the field that owns the listing.
-            self.request_input_focus(FocusField::In, FocusPlacement::Keep);
-        }
-        if self.browse_error.is_some() || self.browse_load_error.is_some() {
-            return;
-        }
-
-        let reading = !self.browse_loaded;
-        let filters_active = count_active_filters(
-            &self.file_name,
-            self.fuzzy_file_names,
-            &self.include_globs,
-            &self.exclude_globs,
-            self.search_hidden,
-            self.respect_gitignore,
-            self.exclude_binary,
-        ) > 0;
-        let (title, detail, show_clear, spinner) = if reading {
-            ("Reading folder…".to_string(), String::new(), false, true)
-        } else if self.browse_read_errors > 0 {
-            (
-                "This folder could not be read".to_string(),
-                "Check that it still exists and is accessible, then refresh.".to_string(),
-                false,
-                false,
-            )
-        } else if filters_active {
-            (
-                "No items match the current filters".to_string(),
-                "Adjust or clear the active filters to see more of this folder.".to_string(),
-                true,
-                false,
-            )
-        } else {
-            (
-                "This folder is empty".to_string(),
-                "Choose another folder in In, or type a query above.".to_string(),
-                false,
-                false,
-            )
-        };
-
-        let available_height = ui.available_height().max(0.0);
-        let mut clear_clicked = false;
-        ui.allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), available_height),
-            Layout::top_down(Align::Center),
-            |ui| {
-                ui.add_space((available_height * 0.18).clamp(SPACE_4, 96.0));
-                if spinner {
-                    progress_indicator(ui, 18.0, palette.accent);
-                    ui.add_space(SPACE_2);
-                }
-                ui.add(
-                    Label::new(
-                        RichText::new(&title)
-                            .font(widgets::ui_font(FONT_TITLE))
-                            .color(palette.text_strong),
-                    )
-                    .selectable(false),
-                );
-                if !detail.is_empty() {
-                    ui.add_space(SPACE_1);
-                    ui.add(
-                        Label::new(
-                            RichText::new(&detail)
-                                .font(widgets::ui_font(FONT_UI))
-                                .color(palette.muted),
-                        )
-                        .selectable(false)
-                        .wrap(),
-                    );
-                }
-                if show_clear {
-                    ui.add_space(SPACE_3);
-                    let response = widgets::sized_button(
-                        ui,
-                        "Clear filters",
-                        ButtonRole::Secondary,
-                        true,
-                        palette,
-                        Some("Reset all file filters"),
-                    );
-                    if widgets::activated(ui, &response) {
-                        clear_clicked = true;
-                    }
-                }
-            },
-        );
-
-        if clear_clicked {
+        if actions.clear_filters {
             self.clear_browse_filters();
         }
+        if actions.go_up {
+            self.pane_go_up(id);
+        }
+        if actions.refresh {
+            self.refresh_pane_now(id);
+        }
+        if actions.toggle_destination {
+            self.toggle_destination(ctx);
+        }
+        if actions.focus_path {
+            match id {
+                PaneId::Source => {
+                    self.source.focus_pending = false;
+                    self.request_input_focus(FocusField::In, FocusPlacement::Keep);
+                }
+                PaneId::Destination => {
+                    self.destination.focus_pending = false;
+                    self.request_input_focus(FocusField::DestinationPath, FocusPlacement::Keep);
+                }
+            }
+        }
+        if actions.focus_list {
+            match id {
+                PaneId::Destination => {
+                    self.destination.focus_pending = true;
+                    self.focus_restore_pending = None;
+                    ctx.memory_mut(|memory| memory.request_focus(destination_list_id()));
+                }
+                PaneId::Source => self.focus_visible_list(ctx),
+            }
+        }
+        if let Some(activation) = actions.activate {
+            self.activate_pane_path(id, &activation.path, activation.is_dir, activation.binary);
+        }
     }
 
-    fn render_browse_table(&mut self, ui: &mut Ui, palette: &Palette) {
-        let grid_width = ui.available_width();
-        let name_width =
-            (grid_width - BROWSE_TYPE_WIDTH - BROWSE_MODIFIED_WIDTH - BROWSE_SIZE_WIDTH).max(120.0);
-        let header_height = BROWSE_HEADER_HEIGHT;
-
-        let (_, header_rect) = ui.allocate_space(Vec2::new(grid_width, header_height));
-        ui.painter().rect_filled(
-            header_rect,
-            CornerRadius::same(RADIUS_CONTROL),
-            palette.panel_bg,
+    fn render_central(&mut self, ui: &mut Ui) -> Option<Selection> {
+        let palette = self.palette;
+        let full = ui.max_rect();
+        let width = full.width().max(0.0);
+        let eased = 1.0 - (1.0 - self.destination_anim.clamp(0.0, 1.0)).powi(3);
+        let dest_width = (width * 0.5 * eased).clamp(0.0, width);
+        let show_dest = dest_width > 0.5;
+        let source_width = (width - dest_width).max(0.0);
+        let source_rect = Rect::from_min_max(
+            full.min,
+            Pos2::new(full.left() + source_width, full.bottom()),
         );
-        let center_y = header_rect.center().y;
-        let column_edges = [
-            0.0,
-            name_width,
-            name_width + BROWSE_TYPE_WIDTH,
-            name_width + BROWSE_TYPE_WIDTH + BROWSE_MODIFIED_WIDTH,
-            grid_width,
-        ];
-        let columns = [
-            BrowseColumn::Name,
-            BrowseColumn::Type,
-            BrowseColumn::Modified,
-            BrowseColumn::Size,
-        ];
-        let mut clicked_column = None;
-        for (index, column) in columns.iter().enumerate() {
-            let rect = Rect::from_min_max(
-                Pos2::new(header_rect.left() + column_edges[index], header_rect.top()),
-                Pos2::new(
-                    header_rect.left() + column_edges[index + 1],
-                    header_rect.bottom(),
-                ),
-            );
-            let response = ui
-                .interact(rect, ui.id().with(("browse_header", index)), Sense::click())
-                .on_hover_text(format!("Sort by {}", column.label()));
-            if widgets::activated(ui, &response) {
-                clicked_column = Some(*column);
-                // The sort activation key must not also reach the list that
-                // takes focus immediately after sorting.
-                ui.input_mut(|input| {
-                    input.consume_key(egui::Modifiers::NONE, Key::Enter);
-                    input.consume_key(egui::Modifiers::NONE, Key::Space);
-                });
-            }
-            if response.has_focus() {
-                widgets::paint_focus_ring(ui, rect, RADIUS_CONTROL, palette);
-            }
-            if response.hovered() {
-                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            }
-            response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, column.label()));
-        }
-        if let Some(column) = clicked_column {
-            self.browse_sort.header_clicked(column);
-            self.sort_browse_entries();
-            self.browse_focus_pending = true;
-            ui.memory_mut(|memory| memory.request_focus(browse_list_id()));
-        }
+        let dest_rect =
+            Rect::from_min_max(Pos2::new(full.left() + source_width, full.top()), full.max);
 
-        let header_font = widgets::ui_font(FONT_SMALL);
-        for (index, column) in columns.iter().enumerate() {
-            let label = self.browse_sort.header_text(*column);
-            let active = self.browse_sort.column == *column;
-            let color = if active {
-                palette.accent
-            } else {
-                palette.muted
-            };
-            let galley = match column {
-                BrowseColumn::Name => widgets::truncated_galley(
-                    ui,
-                    &label,
-                    &header_font,
-                    color,
-                    (name_width - 2.0 * BROWSE_CELL_PAD).max(0.0),
-                ),
-                BrowseColumn::Type => widgets::truncated_galley(
-                    ui,
-                    &label,
-                    &header_font,
-                    color,
-                    (BROWSE_TYPE_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
-                ),
-                BrowseColumn::Modified => widgets::truncated_galley(
-                    ui,
-                    &label,
-                    &header_font,
-                    color,
-                    (BROWSE_MODIFIED_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
-                ),
-                BrowseColumn::Size => widgets::truncated_galley(
-                    ui,
-                    &label,
-                    &header_font,
-                    color,
-                    (BROWSE_SIZE_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
-                ),
-            };
-            let x = match column {
-                BrowseColumn::Name | BrowseColumn::Type | BrowseColumn::Modified => {
-                    header_rect.left() + column_edges[index] + BROWSE_CELL_PAD
-                }
-                BrowseColumn::Size => header_rect.right() - BROWSE_CELL_PAD - galley.size().x,
-            };
-            if active {
-                let pill_rect = Rect::from_center_size(
-                    Pos2::new(x + galley.size().x * 0.5, center_y),
-                    Vec2::new(galley.size().x + 2.0 * SPACE_2, 20.0),
-                );
-                ui.painter().rect_filled(
-                    pill_rect,
-                    CornerRadius::same(RADIUS_CHIP),
-                    palette.accent_soft,
-                );
-            }
-            ui.painter().galley(
-                Pos2::new(x, center_y - galley.size().y * 0.5),
-                galley,
-                color,
-            );
-        }
-        ui.painter().hline(
-            header_rect.x_range(),
-            header_rect.bottom(),
-            Stroke::new(HAIRLINE_WIDTH, palette.border),
-        );
-
-        let available_height = ui.available_height().max(0.0);
-        let list_focus_id = browse_list_id();
-        let dialogs_open = self.shortcuts_open || self.preferences_open;
-
-        // A folder route unmounts the table while the new listing loads. Keep
-        // keyboard focus pending so the table gets it back when rows arrive;
-        // if focus is on another control, respect that instead.
-        if self.browse_focus_pending && !dialogs_open {
-            let focused = ui.memory(|memory| memory.focused());
-            if focused != Some(list_focus_id) {
-                if focused.is_none() {
-                    ui.memory_mut(|memory| memory.request_focus(list_focus_id));
-                } else {
-                    self.browse_focus_pending = false;
-                }
-            }
-        }
-
-        let list_rect = ui.available_rect_before_wrap();
-        let list_response = ui.interact(list_rect, list_focus_id, Sense::click());
-        if list_response.clicked() {
-            ui.memory_mut(|memory| memory.request_focus(list_focus_id));
-            self.browse_focus_pending = true;
-        }
-        list_response.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, "Browse folder"));
-        let list_focused = list_response.has_focus();
-        if list_focused {
-            self.browse_focus_pending = true;
-            // Arrow keys belong to the list cursor, and Esc is handled by the
-            // app after the ghost-suggestion layer. Claim them so egui's
-            // spatial focus navigation cannot walk off the table.
-            ui.memory_mut(|memory| {
-                memory.set_focus_lock_filter(
-                    list_focus_id,
-                    EventFilter {
-                        vertical_arrows: true,
-                        horizontal_arrows: true,
-                        escape: true,
-                        ..Default::default()
-                    },
-                );
+        if !self.any_modal_open() {
+            let pressed = ui.input(|input| {
+                input
+                    .pointer
+                    .primary_pressed()
+                    .then(|| input.pointer.interact_pos())
+                    .flatten()
             });
-        }
-        let gained_focus = list_response.gained_focus();
-        let mut action = if list_focused && !dialogs_open {
-            let page_rows = ((available_height / BROWSE_ROW_HEIGHT).floor() as usize).max(1);
-            self.handle_browse_list_keys(ui, page_rows, gained_focus)
-        } else {
-            BrowseListAction::default()
-        };
-
-        let scroll_to = action.scroll_to;
-        let mut activate = action.activate.take();
-        let go_up = action.go_up;
-
-        let mut scroll = ScrollArea::vertical()
-            .id_salt("browse_table")
-            .auto_shrink([false, false]);
-        if self.browse_scroll_to_top {
-            scroll = scroll.vertical_scroll_offset(0.0);
-            self.browse_scroll_to_top = false;
+            if let Some(pos) = pressed {
+                if show_dest && dest_rect.contains(pos) {
+                    self.active_pane = PaneId::Destination;
+                } else if source_rect.contains(pos) {
+                    self.active_pane = PaneId::Source;
+                }
+            }
         }
 
-        let entries = &self.browse_entries;
-        let exclude_binary = self.exclude_binary;
-        let mut selection = self.browse_selection.clone();
-        let mut row_focus_requested = false;
-        let name_font = widgets::ui_font(FONT_UI);
-        let meta_font = widgets::ui_font(FONT_SMALL);
-
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            scroll.max_height(available_height).show_rows(
-                ui,
-                BROWSE_ROW_HEIGHT,
-                entries.len(),
-                |ui, range| {
-                    if let Some(target) = scroll_to {
-                        let y = ui.max_rect().top()
-                            + (target as isize - range.start as isize) as f32 * BROWSE_ROW_HEIGHT;
-                        ui.scroll_to_rect(
-                            Rect::from_min_size(
-                                Pos2::new(ui.max_rect().left(), y),
-                                Vec2::new(ui.max_rect().width(), BROWSE_ROW_HEIGHT),
-                            ),
-                            None,
-                        );
-                    }
-                    for index in range {
-                        let entry = &entries[index];
-                        let (rect, mut response) = ui.allocate_exact_size(
-                            Vec2::new(grid_width, BROWSE_ROW_HEIGHT),
-                            Sense::click() - Sense::focusable_noninteractive(),
-                        );
-                        let dimmed = browse_entry_dimmed(entry, exclude_binary);
-                        let selected = selection.as_deref() == Some(entry.path.as_path());
-                        let hovered = response.hovered();
-                        if selected {
-                            ui.painter().rect_filled(
-                                rect,
-                                CornerRadius::same(RADIUS_ROW),
-                                palette.selected_bg,
-                            );
-                            let bar_rect = Rect::from_min_max(
-                                Pos2::new(rect.left(), rect.top() + 3.0),
-                                Pos2::new(rect.left() + 2.0, rect.bottom() - 3.0),
-                            );
-                            ui.painter().rect_filled(
-                                bar_rect,
-                                CornerRadius::same(RADIUS_BAR),
-                                palette.accent,
-                            );
-                            if list_focused {
-                                widgets::paint_focus_ring(ui, rect, RADIUS_ROW, palette);
-                            }
-                        } else if hovered {
-                            ui.painter().rect_filled(
-                                rect,
-                                CornerRadius::same(RADIUS_ROW),
-                                palette.hover_bg,
-                            );
-                        }
-
-                        if response.clicked() {
-                            selection = Some(entry.path.clone());
-                            row_focus_requested = true;
-                            ui.memory_mut(|memory| memory.request_focus(list_focus_id));
-                        }
-                        if response.double_clicked() {
-                            selection = Some(entry.path.clone());
-                            row_focus_requested = true;
-                            ui.memory_mut(|memory| memory.request_focus(list_focus_id));
-                            activate = Some(BrowseActivation {
-                                path: entry.path.clone(),
-                                is_dir: entry.is_dir,
-                                binary: entry.binary,
-                            });
-                        }
-
-                        let category = file_category(&entry.name, entry.is_dir);
-                        let icon_rect = Rect::from_center_size(
-                            Pos2::new(
-                                rect.left() + BROWSE_CELL_PAD + BROWSE_ICON_SIZE * 0.5,
-                                rect.center().y,
-                            ),
-                            Vec2::splat(BROWSE_ICON_SIZE),
-                        );
-                        paint_browse_type_icon(
-                            ui.painter(),
-                            icon_rect,
-                            category,
-                            palette,
-                            dimmed,
-                        );
-
-                        let name_x = icon_rect.right() + BROWSE_ICON_GAP;
-                        let name_color = if dimmed {
-                            palette.disabled_text
-                        } else if selected || entry.is_dir {
-                            palette.text_strong
-                        } else {
-                            palette.text
-                        };
-                        let name_galley = widgets::truncated_galley(
-                            ui,
-                            &entry.name,
-                            &name_font,
-                            name_color,
-                            (name_width - (name_x - rect.left()) - BROWSE_CELL_PAD).max(0.0),
-                        );
-                        ui.painter().galley(
-                            Pos2::new(name_x, rect.center().y - name_galley.size().y * 0.5),
-                            name_galley,
-                            name_color,
-                        );
-
-                        let type_rect = Rect::from_min_size(
-                            Pos2::new(
-                                rect.left() + name_width + BROWSE_CELL_PAD,
-                                rect.center().y - BROWSE_TYPE_CHIP_HEIGHT * 0.5,
-                            ),
-                            Vec2::new(BROWSE_TYPE_CHIP_WIDTH, BROWSE_TYPE_CHIP_HEIGHT),
-                        );
-                        paint_browse_type_chip(ui, type_rect, category, palette, dimmed);
-
-                        let meta_color = if dimmed {
-                            palette.disabled_text
-                        } else {
-                            palette.muted
-                        };
-                        let modified = format_browse_modified(entry.modified);
-                        let modified_galley = widgets::truncated_galley(
-                            ui,
-                            &modified,
-                            &meta_font,
-                            meta_color,
-                            (BROWSE_MODIFIED_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
-                        );
-                        ui.painter().galley(
-                            Pos2::new(
-                                rect.left() + name_width + BROWSE_TYPE_WIDTH + BROWSE_CELL_PAD,
-                                rect.center().y - modified_galley.size().y * 0.5,
-                            ),
-                            modified_galley,
-                            meta_color,
-                        );
-
-                        let size_text = entry
-                            .size
-                            .map(format_browse_size)
-                            .unwrap_or_else(|| "—".to_string());
-                        let size_galley = widgets::truncated_galley(
-                            ui,
-                            &size_text,
-                            &meta_font,
-                            meta_color,
-                            (BROWSE_SIZE_WIDTH - 2.0 * BROWSE_CELL_PAD).max(0.0),
-                        );
-                        ui.painter().galley(
-                            Pos2::new(
-                                rect.right() - BROWSE_CELL_PAD - size_galley.size().x,
-                                rect.center().y - size_galley.size().y * 0.5,
-                            ),
-                            size_galley,
-                            meta_color,
-                        );
-
-                        let kind = category.kind_label();
-                        response.widget_info(|| {
-                            WidgetInfo::labeled(
-                                WidgetType::SelectableLabel,
-                                true,
-                                format!("{}, {kind}", entry.name),
-                            )
-                        });
-                        let tooltip = if dimmed {
-                            format!(
-                                "{} — binary file, excluded from search; opening uses its default Windows action",
-                                entry.path.display()
-                            )
-                        } else {
-                            entry.path.display().to_string()
-                        };
-                        response = show_browse_row_tooltip(ui, response, tooltip);
-                        if response.hovered() {
-                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                        }
-                    }
-                },
+        let open_selection = {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(source_rect)
+                    .layout(Layout::top_down(Align::Min))
+                    .id_salt("source_pane_ui"),
             );
-        });
+            child.set_clip_rect(source_rect.intersect(ui.clip_rect()));
+            self.render_results(&mut child)
+        };
+        if show_dest {
+            let mut child = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(dest_rect)
+                    .layout(Layout::top_down(Align::Min))
+                    .id_salt("destination_pane_ui"),
+            );
+            child.set_clip_rect(dest_rect.intersect(ui.clip_rect()));
+            let actions = self.render_destination_pane(&mut child, &palette);
+            let ctx = ui.ctx().clone();
+            self.apply_pane_actions(PaneId::Destination, actions, &ctx);
+        }
 
-        self.browse_selection = selection;
-        if row_focus_requested || activate.is_some() || go_up {
-            self.browse_focus_pending = true;
+        let painter = ui.painter();
+        let source_active = self.active_pane == PaneId::Source;
+        painter.rect_stroke(
+            source_rect.shrink(0.5),
+            CornerRadius::same(0),
+            Stroke::new(
+                if source_active { 2.0 } else { HAIRLINE_WIDTH },
+                if source_active {
+                    palette.accent
+                } else {
+                    palette.border
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        if show_dest {
+            let dest_active = self.active_pane == PaneId::Destination;
+            painter.rect_stroke(
+                dest_rect.shrink(0.5),
+                CornerRadius::same(0),
+                Stroke::new(
+                    if dest_active { 2.0 } else { HAIRLINE_WIDTH },
+                    if dest_active {
+                        palette.accent
+                    } else {
+                        palette.border
+                    },
+                ),
+                StrokeKind::Inside,
+            );
+            let seam_x = source_rect.right();
+            painter.vline(
+                seam_x,
+                full.y_range(),
+                Stroke::new(HAIRLINE_WIDTH, palette.accent),
+            );
+            for offset in 1..=5u8 {
+                let alpha = 80u8.saturating_sub(offset * 13);
+                let shadow = palette.app_bg.gamma_multiply(0.45);
+                let color =
+                    Color32::from_rgba_unmultiplied(shadow.r(), shadow.g(), shadow.b(), alpha);
+                painter.vline(
+                    seam_x - offset as f32,
+                    full.y_range(),
+                    Stroke::new(1.0_f32, color),
+                );
+            }
         }
-        if go_up {
-            self.browse_go_up();
-        }
-        if let Some(activation) = activate {
-            self.activate_browse_path(&activation.path, activation.is_dir, activation.binary);
-        }
+        open_selection
     }
 
     fn render_results(&mut self, ui: &mut Ui) -> Option<Selection> {
@@ -4289,12 +4656,43 @@ impl RipSawApp {
             Stroke::new(HAIRLINE_WIDTH, palette.border),
         );
 
-        let (_, summary_rect) = ui.allocate_space(Vec2::new(ui.available_width(), SUMMARY_HEIGHT));
         if self.browse_mode {
-            self.render_browse(ui, &palette, summary_rect);
+            let actions = self.render_source_browse(ui, &palette);
+            let ctx = ui.ctx().clone();
+            self.apply_pane_actions(PaneId::Source, actions, &ctx);
             return None;
         }
-        self.paint_summary(ui, summary_rect, &palette);
+        let (_, summary_rect) = ui.allocate_space(Vec2::new(ui.available_width(), SUMMARY_HEIGHT));
+        self.paint_summary(
+            ui,
+            summary_rect,
+            &palette,
+            SOURCE_SUMMARY_CHEVRON_INSET,
+            self.destination_open
+                .then_some((PaneId::Source.label(), self.active_pane == PaneId::Source)),
+        );
+        let chevron_rect = Rect::from_min_size(
+            Pos2::new(
+                summary_rect.right() - SPACE_3 - 24.0,
+                summary_rect.center().y - CONTROL_HEIGHT * 0.5,
+            ),
+            Vec2::new(24.0, CONTROL_HEIGHT),
+        );
+        let chevron_tooltip = if self.destination_open {
+            "Close destination pane (Ctrl+Left)"
+        } else {
+            "Open destination pane (Ctrl+Right)"
+        };
+        if destination_chevron(
+            ui,
+            chevron_rect,
+            self.destination_open,
+            &palette,
+            chevron_tooltip,
+        ) {
+            let ctx = ui.ctx().clone();
+            self.toggle_destination(&ctx);
+        }
         ui.add_space(SPACE_1);
 
         let active = self.active.is_some();
@@ -4352,7 +4750,7 @@ impl RipSawApp {
         let gained_focus = list_response.gained_focus();
         let mut open_request = None;
         let mut scroll_to_row = None;
-        if list_focused && !self.shortcuts_open && !self.preferences_open {
+        if list_focused && !self.any_modal_open() {
             let page_rows = ((available_height / row_height).floor() as usize).max(1);
             let (open, scroll) = self.handle_result_list_keys(ui, page_rows, gained_focus);
             open_request = open;
@@ -4445,8 +4843,11 @@ impl eframe::App for RipSawApp {
             dt
         };
         self.sync_theme(ctx);
+        self.sync_active_from_focus(ctx);
         self.apply_pending_focus_restore(ctx);
         self.handle_global_shortcuts(ctx);
+        self.tick_destination_animation(ctx);
+        self.handle_list_tab(ctx);
         let window_focused = ctx.input(|input| input.focused);
         let focus_gained = window_focused && !self.window_focused;
         self.window_focused = window_focused;
@@ -4454,6 +4855,7 @@ impl eframe::App for RipSawApp {
         let perf_poll_started = Instant::now();
         self.poll_search();
         self.poll_browse();
+        self.poll_file_op();
         #[cfg(feature = "perf-instrument")]
         self.maybe_perf_cancel();
         #[cfg(feature = "perf-instrument")]
@@ -4494,17 +4896,21 @@ impl eframe::App for RipSawApp {
         if actions.start_search {
             self.start_search();
         }
-        if self.browse_mode {
-            if focus_gained {
+        if focus_gained {
+            if self.browse_mode {
                 self.refresh_browse_now();
             }
-            if !self.preferences_open && !self.shortcuts_open {
-                self.handle_browse_shortcuts(ctx);
+            if self.destination_open {
+                self.refresh_pane_now(PaneId::Destination);
             }
-            self.sync_browse_filters(ctx, Instant::now());
-        } else {
-            self.browse_pending_filter = None;
         }
+        if !self.any_modal_open() {
+            self.handle_browse_shortcuts(ctx);
+        }
+        if !self.browse_mode {
+            self.source.pending_filter = None;
+        }
+        self.sync_browse_filters(ctx, Instant::now());
 
         let callouts = self.active_callouts();
         if !callouts.is_empty() {
@@ -4538,7 +4944,7 @@ impl eframe::App for RipSawApp {
                     .inner_margin(Margin::same(0)),
             )
             .show(ctx, |ui| {
-                open_request = self.render_results(ui);
+                open_request = self.render_central(ui);
             });
         let preferences_was_open = self.preferences_open;
         self.render_preferences_window(ctx);
@@ -4547,6 +4953,10 @@ impl eframe::App for RipSawApp {
             self.restore_preferences_return_focus(ctx);
         }
         self.render_shortcuts_window(ctx);
+        self.render_file_op_dialogs(ctx);
+        if let Some(id) = self.deferred_list_focus.take() {
+            ctx.memory_mut(|memory| memory.request_focus(id));
+        }
         #[cfg(feature = "perf-instrument")]
         let perf_render_ms = perf_render_started.elapsed().as_secs_f64() * 1000.0;
         #[cfg(feature = "perf-instrument")]
@@ -4585,7 +4995,11 @@ impl eframe::App for RipSawApp {
 
         if self.active.is_some()
             || (self.browse_mode
-                && (self.browse_pending.is_some() || self.browse_pending_filter.is_some()))
+                && (self.source.pending.is_some() || self.source.pending_filter.is_some()))
+            || self.destination.pending.is_some()
+            || self.destination.pending_filter.is_some()
+            || self.file_op_running.is_some()
+            || (self.destination_anim > 0.0) != self.destination_open
         {
             ctx.request_repaint_after(PROGRESS_REPAINT_INTERVAL);
         }
@@ -4863,25 +5277,6 @@ fn live_file_glob_candidates(
     live
 }
 
-fn canonical_root(raw: &str) -> Result<PathBuf, String> {
-    if raw.is_empty() {
-        return Err("Enter a search folder.".to_string());
-    }
-    let path = PathBuf::from(raw);
-    let metadata = fs::metadata(&path).map_err(|err| {
-        format!(
-            "Search folder not found or inaccessible: {} ({err})",
-            path.display()
-        )
-    })?;
-    if !metadata.is_dir() {
-        return Err(format!("Search path is not a folder: {}", path.display()));
-    }
-    let canonical = fs::canonicalize(&path)
-        .unwrap_or_else(|_| std::path::absolute(&path).unwrap_or_else(|_| path.clone()));
-    Ok(strip_verbatim_prefix(canonical))
-}
-
 fn max_digits_for_result(result: &FileSearchResult) -> usize {
     let mut digits = 2;
     for line in result.blocks.iter().flat_map(|block| block.lines.iter()) {
@@ -4897,53 +5292,6 @@ fn decimal_digits(mut value: u64) -> usize {
         digits += 1;
     }
     digits
-}
-
-fn count_active_filters(
-    file_name: &str,
-    fuzzy_file_names: bool,
-    include_globs: &str,
-    exclude_globs: &str,
-    search_hidden: bool,
-    respect_gitignore: bool,
-    exclude_binary: bool,
-) -> usize {
-    let mut count = 0;
-    if !file_name.trim().is_empty() {
-        count += 1;
-    }
-    if fuzzy_file_names {
-        count += 1;
-    }
-    if !include_globs.trim().is_empty() {
-        count += 1;
-    }
-    if !exclude_globs.trim().is_empty() {
-        count += 1;
-    }
-    if search_hidden {
-        count += 1;
-    }
-    if !respect_gitignore {
-        count += 1;
-    }
-    if !exclude_binary {
-        count += 1;
-    }
-    count
-}
-
-fn format_count(value: u64) -> String {
-    let text = value.to_string();
-    let mut out = String::with_capacity(text.len() + text.len() / 3);
-    let len = text.len();
-    for (index, ch) in text.chars().enumerate() {
-        if index > 0 && (len - index) % 3 == 0 {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
 }
 
 fn first_column(line: &ResultLine) -> u64 {
@@ -5003,456 +5351,13 @@ fn summary_galley(
 
 /// Classify a Browse entry by its filename extension. Classification is
 /// deliberately presentation-only: it never changes filtering or search scope.
-fn file_category(name: &str, is_dir: bool) -> FileCategory {
-    if is_dir {
-        return FileCategory::Folder;
-    }
-
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        ".editorconfig"
-            | ".env"
-            | ".eslintrc"
-            | ".gitattributes"
-            | ".gitignore"
-            | ".npmrc"
-            | ".prettierrc"
-    ) {
-        return FileCategory::Data;
-    }
-    if matches!(
-        lower.as_str(),
-        "authors" | "changelog" | "contributing" | "license" | "licence" | "notice" | "readme"
-    ) {
-        return FileCategory::Document;
-    }
-    if matches!(
-        lower.as_str(),
-        "build"
-            | "cmakelists.txt"
-            | "dockerfile"
-            | "gemfile"
-            | "justfile"
-            | "makefile"
-            | "procfile"
-            | "rakefile"
-            | "vagrantfile"
-    ) {
-        return FileCategory::Code;
-    }
-
-    let extension = Path::new(name)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase)
-        .unwrap_or_default();
-    match extension.as_str() {
-        "asm" | "bash" | "bat" | "c" | "cc" | "cjs" | "clj" | "cljs" | "cmd" | "cpp" | "cs"
-        | "css" | "cxx" | "dart" | "erl" | "ex" | "exs" | "fish" | "fs" | "fsx" | "go" | "gql"
-        | "graphql" | "h" | "hh" | "hpp" | "hs" | "htm" | "html" | "java" | "js" | "jsx" | "kt"
-        | "kts" | "less" | "lua" | "m" | "mjs" | "mm" | "nim" | "php" | "proto" | "ps1"
-        | "psm1" | "py" | "pyw" | "r" | "rb" | "rs" | "sass" | "scala" | "scss" | "sh" | "sol"
-        | "sql" | "svelte" | "swift" | "ts" | "tsx" | "vb" | "vim" | "vue" | "wasm" | "zig"
-        | "zsh" => FileCategory::Code,
-        "adoc" | "doc" | "docx" | "epub" | "key" | "markdown" | "md" | "mdx" | "numbers"
-        | "odp" | "ods" | "odt" | "pages" | "pdf" | "ppt" | "pptx" | "rst" | "rtf" | "tex"
-        | "txt" | "xls" | "xlsx" => FileCategory::Document,
-        "ai" | "avif" | "bmp" | "cr2" | "dng" | "eps" | "fig" | "gif" | "heic" | "heif" | "ico"
-        | "jfif" | "jpeg" | "jpg" | "nef" | "png" | "psd" | "raw" | "sketch" | "svg" | "tif"
-        | "tiff" | "webp" => FileCategory::Image,
-        "3gp" | "aac" | "avi" | "flac" | "flv" | "m4a" | "m4b" | "m4v" | "mid" | "midi" | "mkv"
-        | "mov" | "mp3" | "mp4" | "mpeg" | "mpg" | "ogg" | "opus" | "wav" | "webm" | "wma"
-        | "wmv" => FileCategory::Media,
-        "7z" | "apk" | "bz2" | "cab" | "deb" | "dmg" | "ear" | "gz" | "ipa" | "iso" | "jar"
-        | "lz4" | "lzma" | "nupkg" | "rar" | "rpm" | "tar" | "tbz2" | "tgz" | "txz" | "war"
-        | "whl" | "xz" | "zip" | "zst" => FileCategory::Archive,
-        "arrow" | "avro" | "cfg" | "conf" | "config" | "csv" | "dat" | "db" | "env" | "ini"
-        | "json" | "json5" | "jsonc" | "jsonl" | "lock" | "log" | "ndjson" | "orc" | "parquet"
-        | "properties" | "sqlite" | "sqlite3" | "toml" | "tsv" | "xml" | "xsd" | "xsl" | "yaml"
-        | "yml" => FileCategory::Data,
-        "a" | "app" | "appimage" | "appx" | "bin" | "bundle" | "class" | "com" | "dll"
-        | "dylib" | "elf" | "exe" | "lib" | "msi" | "msix" | "o" | "obj" | "out" | "pdb" | "so"
-        | "sys" => FileCategory::Executable,
-        _ => FileCategory::Other,
-    }
-}
-
-fn browse_type_tone(category: FileCategory, palette: &Palette, disabled: bool) -> TypeTone {
-    if disabled {
-        TypeTone {
-            fg: palette.disabled_text,
-            bg: palette.disabled_bg,
-        }
-    } else {
-        category.tone(palette)
-    }
-}
-
-fn paint_browse_type_icon(
-    painter: &Painter,
-    rect: Rect,
-    category: FileCategory,
-    palette: &Palette,
-    disabled: bool,
-) {
-    let tone = browse_type_tone(category, palette, disabled);
-    painter.rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
-
-    if category == FileCategory::Folder {
-        let left = rect.left() + 4.0;
-        let right = rect.right() - 4.0;
-        let top = rect.top() + 4.5;
-        let bottom = rect.bottom() - 4.5;
-        let tab = Rect::from_min_max(Pos2::new(left, top + 0.5), Pos2::new(left + 6.0, top + 5.0));
-        let body = Rect::from_min_max(Pos2::new(left, top + 3.0), Pos2::new(right, bottom));
-        painter.rect_filled(tab, CornerRadius::same(1), tone.fg);
-        painter.rect_filled(body, CornerRadius::same(2), tone.fg);
-        painter.line_segment(
-            [
-                Pos2::new(left + 2.5, top + 6.0),
-                Pos2::new(right - 2.5, top + 6.0),
-            ],
-            Stroke::new(1.0_f32, tone.bg),
-        );
-    } else {
-        let left = rect.left() + 5.0;
-        let right = rect.right() - 5.0;
-        let top = rect.top() + 4.0;
-        let bottom = rect.bottom() - 4.0;
-        let fold = 5.0;
-        let body = vec![
-            Pos2::new(left, top),
-            Pos2::new(right - fold, top),
-            Pos2::new(right, top + fold),
-            Pos2::new(right, bottom),
-            Pos2::new(left, bottom),
-        ];
-        painter.add(Shape::convex_polygon(body, tone.fg, Stroke::NONE));
-        let folded_corner = vec![
-            Pos2::new(right - fold, top),
-            Pos2::new(right, top + fold),
-            Pos2::new(right - fold, top + fold),
-        ];
-        painter.add(Shape::convex_polygon(
-            folded_corner,
-            tone.fg.gamma_multiply(0.72),
-            Stroke::NONE,
-        ));
-        painter.line_segment(
-            [
-                Pos2::new(left + 2.5, top + 7.0),
-                Pos2::new(right - 2.5, top + 7.0),
-            ],
-            Stroke::new(1.0_f32, tone.bg),
-        );
-        painter.line_segment(
-            [
-                Pos2::new(left + 2.5, top + 10.0),
-                Pos2::new(right - 3.5, top + 10.0),
-            ],
-            Stroke::new(1.0_f32, tone.bg),
-        );
-    }
-}
-
-fn paint_browse_type_chip(
-    ui: &Ui,
-    rect: Rect,
-    category: FileCategory,
-    palette: &Palette,
-    disabled: bool,
-) {
-    let tone = browse_type_tone(category, palette, disabled);
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
-    let font = widgets::ui_font(FONT_SMALL);
-    let galley = widgets::truncated_galley(
-        ui,
-        category.label(),
-        &font,
-        tone.fg,
-        (rect.width() - 2.0 * SPACE_2).max(0.0),
-    );
-    ui.painter().galley(
-        Pos2::new(
-            rect.left() + SPACE_2,
-            rect.center().y - galley.size().y * 0.5,
-        ),
-        galley,
-        tone.fg,
-    );
-}
-
-fn browse_stat_chip_width(galley: &Galley) -> f32 {
-    galley.size().x + BROWSE_STAT_DOT + BROWSE_STAT_DOT_GAP + 2.0 * BROWSE_STAT_PAD_X
-}
-
-fn paint_browse_stat_chip(
-    ui: &Ui,
-    left: f32,
-    center_y: f32,
-    galley: Arc<Galley>,
-    tone: TypeTone,
-) -> f32 {
-    let width = browse_stat_chip_width(&galley);
-    let rect = Rect::from_min_size(
-        Pos2::new(left, center_y - BROWSE_STAT_HEIGHT * 0.5),
-        Vec2::new(width, BROWSE_STAT_HEIGHT),
-    );
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(RADIUS_CHIP), tone.bg);
-    painter.circle_filled(
-        Pos2::new(left + BROWSE_STAT_PAD_X + BROWSE_STAT_DOT * 0.5, center_y),
-        BROWSE_STAT_DOT * 0.5,
-        tone.fg,
-    );
-    painter.galley(
-        Pos2::new(
-            left + BROWSE_STAT_PAD_X + BROWSE_STAT_DOT + BROWSE_STAT_DOT_GAP,
-            center_y - galley.size().y * 0.5,
-        ),
-        galley,
-        tone.fg,
-    );
-    width
-}
-
-fn sort_browse_entries(entries: &mut [BrowseEntry], sort: BrowseSort) {
-    entries.sort_by(|a, b| {
-        let group_order = b.is_dir.cmp(&a.is_dir);
-        if group_order != Ordering::Equal {
-            return group_order;
-        }
-
-        let primary = match sort.column {
-            BrowseColumn::Name => {
-                let order = natural_name_cmp(&a.name, &b.name);
-                if sort.descending {
-                    order.reverse()
-                } else {
-                    order
-                }
-            }
-            BrowseColumn::Type => {
-                let order = file_category(&a.name, a.is_dir).cmp(&file_category(&b.name, b.is_dir));
-                if sort.descending {
-                    order.reverse()
-                } else {
-                    order
-                }
-            }
-            BrowseColumn::Modified => match (a.modified, b.modified) {
-                (Some(a_time), Some(b_time)) => {
-                    let order = a_time.cmp(&b_time);
-                    if sort.descending {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                }
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            },
-            BrowseColumn::Size => match (a.size, b.size) {
-                (Some(a_size), Some(b_size)) => {
-                    let order = a_size.cmp(&b_size);
-                    if sort.descending {
-                        order.reverse()
-                    } else {
-                        order
-                    }
-                }
-                (Some(_), None) => Ordering::Less,
-                (None, Some(_)) => Ordering::Greater,
-                (None, None) => Ordering::Equal,
-            },
-        };
-
-        primary
-            .then_with(|| natural_name_cmp(&a.name, &b.name))
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| a.path.cmp(&b.path))
-    });
-}
-
-/// Case-insensitive natural ordering: digit runs compare by numeric value, so
-/// `file10` follows `file2`.
-fn natural_name_cmp(a: &str, b: &str) -> Ordering {
-    let a: Vec<char> = a.to_lowercase().chars().collect();
-    let b: Vec<char> = b.to_lowercase().chars().collect();
-    let mut i = 0;
-    let mut j = 0;
-    loop {
-        if i == a.len() || j == b.len() {
-            return a.len().cmp(&b.len());
-        }
-        if a[i].is_ascii_digit() && b[j].is_ascii_digit() {
-            let a_start = i;
-            while i < a.len() && a[i].is_ascii_digit() {
-                i += 1;
-            }
-            let b_start = j;
-            while j < b.len() && b[j].is_ascii_digit() {
-                j += 1;
-            }
-            let mut a_digits = a_start;
-            while a_digits < i && a[a_digits] == '0' {
-                a_digits += 1;
-            }
-            let mut b_digits = b_start;
-            while b_digits < j && b[b_digits] == '0' {
-                b_digits += 1;
-            }
-            let a_len = i - a_digits;
-            let b_len = j - b_digits;
-            match a_len.cmp(&b_len) {
-                Ordering::Equal => {
-                    for offset in 0..a_len {
-                        match a[a_digits + offset].cmp(&b[b_digits + offset]) {
-                            Ordering::Equal => {}
-                            other => return other,
-                        }
-                    }
-                }
-                other => return other,
-            }
-            continue;
-        }
-        match a[i].cmp(&b[j]) {
-            Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
-            other => return other,
-        }
-    }
-}
-
-fn format_browse_group(count: u64, singular: &str) -> String {
-    let label = if count == 1 {
-        singular.to_string()
-    } else {
-        format!("{singular}s")
-    };
-    format!("{} {label}", format_count(count))
-}
-
-fn format_browse_counts(folders: u64, files: u64) -> String {
-    format!(
-        "{} · {}",
-        format_browse_group(folders, "folder"),
-        format_browse_group(files, "file")
-    )
-}
-
-fn format_browse_size(bytes: u64) -> String {
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    let units = ["KB", "MB", "GB", "TB"];
-    let mut value = bytes as f64 / 1024.0;
-    let mut unit = units[0];
-    for next in units.iter().skip(1) {
-        if value < 1024.0 {
-            break;
-        }
-        value /= 1024.0;
-        unit = next;
-    }
-    format!("{value:.1} {unit}")
-}
-
-fn format_browse_modified(time: Option<SystemTime>) -> String {
-    time.map(format_local_time)
-        .unwrap_or_else(|| "—".to_string())
-}
-
-#[cfg(windows)]
-fn format_local_time(time: SystemTime) -> String {
-    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
-    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
-
-    let Ok(duration) = time.duration_since(UNIX_EPOCH) else {
-        return "—".to_string();
-    };
-    let intervals = duration
-        .as_secs()
-        .saturating_mul(10_000_000)
-        .saturating_add(u64::from(duration.subsec_nanos()) / 100)
-        .saturating_add(116_444_736_000_000_000);
-    let file_time = FILETIME {
-        dwLowDateTime: intervals as u32,
-        dwHighDateTime: (intervals >> 32) as u32,
-    };
-    let mut local = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    let mut system = SYSTEMTIME {
-        wYear: 0,
-        wMonth: 0,
-        wDayOfWeek: 0,
-        wDay: 0,
-        wHour: 0,
-        wMinute: 0,
-        wSecond: 0,
-        wMilliseconds: 0,
-    };
-    // SAFETY: both pointers reference initialized, writable stack values and
-    // the FILETIME layout is the documented 100ns interval representation.
-    let converted = unsafe {
-        FileTimeToLocalFileTime(&file_time, &mut local) != 0
-            && FileTimeToSystemTime(&local, &mut system) != 0
-    };
-    if !converted {
-        return "—".to_string();
-    }
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}",
-        system.wYear, system.wMonth, system.wDay, system.wHour, system.wMinute
-    )
-}
-
-#[cfg(not(windows))]
-fn format_local_time(_time: SystemTime) -> String {
-    "—".to_string()
-}
-
-/// Paints a rotating progress arc at the current egui time. Unlike
-/// [`egui::Spinner`], this never requests a repaint itself: the caller's
-/// `request_repaint_after` tick drives the animation, while user input and
-/// worker wakeups can still trigger an earlier frame.
-fn paint_progress_indicator(ui: &Ui, rect: Rect, color: Color32) {
-    if !ui.is_rect_visible(rect) {
-        return;
-    }
-    let radius = (rect.height() / 2.0) - 2.0;
-    let n_points = 20;
-    let time = ui.input(|input| input.time);
-    let start_angle = time * std::f64::consts::TAU;
-    let end_angle = start_angle + 240f64.to_radians() * time.sin();
-    let points: Vec<Pos2> = (0..n_points)
-        .map(|i| {
-            let t = i as f64 / n_points as f64;
-            let angle = start_angle + (end_angle - start_angle) * t;
-            let (sin, cos) = angle.sin_cos();
-            rect.center() + radius * Vec2::new(cos as f32, sin as f32)
-        })
-        .collect();
-    ui.painter()
-        .add(egui::Shape::line(points, Stroke::new(3.0_f32, color)));
-}
-
-/// Allocates a fixed-size progress indicator and reports it as a progress
-/// widget for accessibility. It relies on the caller scheduling repaints.
-fn progress_indicator(ui: &mut Ui, size: f32, color: Color32) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-    response.widget_info(|| WidgetInfo::new(WidgetType::ProgressIndicator));
-    paint_progress_indicator(ui, rect, color);
-    response
+fn file_op_modal_frame(palette: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(palette.panel_bg)
+        .stroke(Stroke::new(HAIRLINE_WIDTH, palette.border))
+        .corner_radius(CornerRadius::same(RADIUS_CONTAINER))
+        .inner_margin(Margin::same(SPACE_3 as i8))
+        .shadow(egui::epaint::Shadow::NONE)
 }
 
 fn paint_callout(ui: &mut Ui, kind: CalloutKind, text: &str, palette: &Palette) {
@@ -5956,6 +5861,10 @@ fn code_layout_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::time::UNIX_EPOCH;
+
+    use rg_search_core::BrowseEntry;
 
     #[test]
     fn selectable_row_movement_skips_non_selectable_rows() {
@@ -6372,12 +6281,28 @@ mod tests {
     fn wait_for_test_browse(ctx: &egui::Context, app: &mut RipSawApp, frame: &mut eframe::Frame) {
         for _ in 0..400 {
             pump_test_frame(ctx, app, frame, Vec::new());
-            if app.browse_loaded && app.browse_pending.is_none() {
+            if app.source.loaded && app.source.pending.is_none() {
                 return;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         panic!("browse listing did not finish");
+    }
+
+    #[cfg(windows)]
+    fn wait_for_test_destination(
+        ctx: &egui::Context,
+        app: &mut RipSawApp,
+        frame: &mut eframe::Frame,
+    ) {
+        for _ in 0..400 {
+            pump_test_frame(ctx, app, frame, Vec::new());
+            if app.destination.loaded && app.destination.pending.is_none() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("destination listing did not finish");
     }
 
     #[cfg(windows)]
@@ -6466,8 +6391,8 @@ mod tests {
             ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))),
             "File name should be focused at startup"
         );
-        let first = app.browse_entries[0].path.clone();
-        let second = app.browse_entries[1].path.clone();
+        let first = app.source.entries[0].path.clone();
+        let second = app.source.entries[1].path.clone();
 
         pump_test_frame(
             &ctx,
@@ -6477,7 +6402,7 @@ mod tests {
         );
         assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
         assert_eq!(
-            app.browse_selection,
+            app.source.selection,
             Some(first.clone()),
             "Down must enter the list without advancing past the first row"
         );
@@ -6488,7 +6413,7 @@ mod tests {
             &mut frame,
             vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
         );
-        assert_eq!(app.browse_selection, Some(second));
+        assert_eq!(app.source.selection, Some(second));
 
         pump_test_frame(
             &ctx,
@@ -6496,7 +6421,7 @@ mod tests {
             &mut frame,
             vec![test_key(Key::ArrowUp, egui::Modifiers::NONE)],
         );
-        assert_eq!(app.browse_selection, Some(first));
+        assert_eq!(app.source.selection, Some(first));
 
         pump_test_frame(
             &ctx,
@@ -6517,7 +6442,7 @@ mod tests {
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        app.browse_sort = BrowseSort {
+        app.source.sort = BrowseSort {
             column: BrowseColumn::Name,
             descending: false,
         };
@@ -6525,20 +6450,22 @@ mod tests {
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
 
         let pdf = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .find(|entry| entry.name == "book.pdf")
             .unwrap()
             .clone();
         let text = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .find(|entry| entry.name == "notes.txt")
             .unwrap()
             .clone();
         assert!(pdf.binary);
         assert!(!text.binary);
-        assert_eq!(app.browse_entries.first().unwrap().name, "book.pdf");
+        assert_eq!(app.source.entries.first().unwrap().name, "book.pdf");
 
         pump_test_frame(
             &ctx,
@@ -6547,7 +6474,7 @@ mod tests {
             vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
         );
         assert_eq!(
-            app.browse_selection,
+            app.source.selection,
             Some(pdf.path.clone()),
             "dimmed binary rows must remain reachable so Enter can run their default action"
         );
@@ -6603,12 +6530,12 @@ mod tests {
             vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
         );
         assert_eq!(
-            app.browse_entries.first().map(|entry| entry.name.as_str()),
+            app.source.entries.first().map(|entry| entry.name.as_str()),
             Some("beta")
         );
         assert_eq!(
-            app.browse_selection,
-            Some(app.browse_entries[0].path.clone())
+            app.source.selection,
+            Some(app.source.entries[0].path.clone())
         );
 
         pump_test_frame(
@@ -6618,11 +6545,11 @@ mod tests {
             vec![test_key(Key::ArrowRight, egui::Modifiers::NONE)],
         );
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        assert_eq!(app.browse_root, Some(folder));
+        assert_eq!(app.source.root, Some(folder));
         assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
         assert_eq!(
-            app.browse_selection,
-            app.browse_entries.first().map(|entry| entry.path.clone())
+            app.source.selection,
+            app.source.entries.first().map(|entry| entry.path.clone())
         );
 
         pump_test_frame(
@@ -6632,11 +6559,11 @@ mod tests {
             vec![test_key(Key::ArrowLeft, egui::Modifiers::NONE)],
         );
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        assert_eq!(app.browse_root, Some(dir.path().to_path_buf()));
+        assert_eq!(app.source.root, Some(dir.path().to_path_buf()));
         assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
         assert_eq!(
-            app.browse_selection,
-            app.browse_entries.first().map(|entry| entry.path.clone())
+            app.source.selection,
+            app.source.entries.first().map(|entry| entry.path.clone())
         );
 
         pump_test_frame(
@@ -6664,7 +6591,7 @@ mod tests {
             &mut frame,
             vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
         );
-        let first = app.browse_entries[0].clone();
+        let first = app.source.entries[0].clone();
         assert!(first.is_dir);
         assert_eq!(first.name, "empty");
         pump_test_frame(
@@ -6674,7 +6601,7 @@ mod tests {
             vec![test_key(Key::ArrowRight, egui::Modifiers::NONE)],
         );
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        assert!(app.browse_entries.is_empty());
+        assert!(app.source.entries.is_empty());
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
         assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("root"))));
     }
@@ -6689,7 +6616,7 @@ mod tests {
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        app.browse_sort = BrowseSort {
+        app.source.sort = BrowseSort {
             column: BrowseColumn::Name,
             descending: false,
         };
@@ -6702,26 +6629,27 @@ mod tests {
             vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
         );
         let removed = dir.path().join("a.rs");
-        assert_eq!(app.browse_selection, Some(removed));
+        assert_eq!(app.source.selection, Some(removed));
 
         app.file_name = "*.txt".to_string();
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
         std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+            if app.source.pending.is_none() && app.source.pending_filter.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, vec!["b.txt", "c.txt"]);
         assert_eq!(
-            app.browse_selection,
+            app.source.selection,
             Some(dir.path().join("b.txt")),
             "the nearest surviving row should take the old index"
         );
@@ -6737,7 +6665,7 @@ mod tests {
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        assert_eq!(app.browse_entries.len(), 3);
+        assert_eq!(app.source.entries.len(), 3);
         pump_test_frame(
             &ctx,
             &mut app,
@@ -6771,13 +6699,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+            if app.source.pending.is_none() && app.source.pending_filter.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
@@ -7036,11 +6965,12 @@ mod tests {
         assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))));
 
         for expected in [FocusRegion::In, FocusRegion::List, FocusRegion::FileName] {
-            pump_test_frame(
+            pump_test_frame_with_modifiers(
                 &ctx,
                 &mut app,
                 &mut frame,
-                vec![test_key(Key::F6, egui::Modifiers::NONE)],
+                vec![test_key(Key::Tab, command)],
+                command,
             );
             let focused = ctx.memory(|memory| memory.focused());
             match expected {
@@ -7069,24 +6999,21 @@ mod tests {
         assert!(app.filters_open);
         assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("include"))));
 
-        pump_test_frame(
-            &ctx,
-            &mut app,
-            &mut frame,
-            vec![test_key(Key::F6, egui::Modifiers::NONE)],
-        );
-        assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
-
-        let shift = egui::Modifiers {
-            shift: true,
-            ..Default::default()
-        };
         pump_test_frame_with_modifiers(
             &ctx,
             &mut app,
             &mut frame,
-            vec![test_key(Key::F6, shift)],
-            shift,
+            vec![test_key(Key::Tab, command)],
+            command,
+        );
+        assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
+
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Tab, command_shift)],
+            command_shift,
         );
         assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("include"))));
 
@@ -7107,8 +7034,8 @@ mod tests {
             vec![test_key(Key::Num1, command)],
             command,
         );
-        assert_eq!(app.browse_sort.column, BrowseColumn::Name);
-        assert!(!app.browse_sort.descending);
+        assert_eq!(app.source.sort.column, BrowseColumn::Name);
+        assert!(!app.source.sort.descending);
 
         pump_test_frame_with_modifiers(
             &ctx,
@@ -7117,7 +7044,7 @@ mod tests {
             vec![test_key(Key::Num1, command)],
             command,
         );
-        assert!(app.browse_sort.descending);
+        assert!(app.source.sort.descending);
     }
 
     #[cfg(windows)]
@@ -7268,7 +7195,7 @@ mod tests {
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
         assert!(app.browse_mode);
-        let first = app.browse_entries[0].clone();
+        let first = app.source.entries[0].clone();
         assert!(first.is_dir, "folders must sort above files");
         assert_eq!(first.name, "beta");
 
@@ -7295,7 +7222,7 @@ mod tests {
                 },
             ],
         );
-        assert_eq!(app.browse_selection, Some(first.path.clone()));
+        assert_eq!(app.source.selection, Some(first.path.clone()));
 
         pump_test_frame(
             &ctx,
@@ -7309,13 +7236,13 @@ mod tests {
                 modifiers: egui::Modifiers::NONE,
             }],
         );
-        assert_eq!(app.browse_root, Some(folder.clone()));
+        assert_eq!(app.source.root, Some(folder.clone()));
         assert!(app.root.ends_with("beta"));
 
         let mut navigated = false;
         for _ in 0..200 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_loaded && app.browse_pending.is_none() {
+            if app.source.loaded && app.source.pending.is_none() {
                 navigated = true;
                 break;
             }
@@ -7323,14 +7250,15 @@ mod tests {
         }
         assert!(navigated, "folder listing did not load");
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
         assert_eq!(names, vec!["inside.txt"]);
-        assert!(app.browse_history_index == 1);
+        assert!(app.source.history_index == 1);
         app.browse_go_back();
-        assert_eq!(app.browse_root, Some(dir.path().to_path_buf()));
+        assert_eq!(app.source.root, Some(dir.path().to_path_buf()));
     }
 
     #[cfg(windows)]
@@ -7434,14 +7362,14 @@ mod tests {
         let mut loaded = false;
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_loaded && app.browse_pending.is_none() {
+            if app.source.loaded && app.source.pending.is_none() {
                 loaded = true;
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(loaded, "browse listing did not reload");
-        assert_eq!(app.browse_root, Some(dir.path().to_path_buf()));
+        assert_eq!(app.source.root, Some(dir.path().to_path_buf()));
     }
 
     #[cfg(windows)]
@@ -7455,19 +7383,19 @@ mod tests {
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        let root_before = app.browse_root.clone();
-        let entries_before = app.browse_entries.clone();
+        let root_before = app.source.root.clone();
+        let entries_before = app.source.entries.clone();
 
         app.root = dir.path().join("missing").display().to_string();
         app.commit_browse_root();
-        assert!(app.browse_error.is_some());
-        assert_eq!(app.browse_root, root_before);
-        assert_eq!(app.browse_entries.len(), entries_before.len());
+        assert!(app.source.error.is_some());
+        assert_eq!(app.source.root, root_before);
+        assert_eq!(app.source.entries.len(), entries_before.len());
 
         app.root = folder.display().to_string();
         app.commit_browse_root();
-        assert!(app.browse_error.is_none());
-        assert_eq!(app.browse_root, Some(folder));
+        assert!(app.source.error.is_none());
+        assert_eq!(app.source.root, Some(folder));
     }
 
     #[cfg(windows)]
@@ -7479,8 +7407,8 @@ mod tests {
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        assert_eq!(app.browse_sort.column, BrowseColumn::Modified);
-        assert!(app.browse_sort.descending);
+        assert_eq!(app.source.sort.column, BrowseColumn::Modified);
+        assert!(app.source.sort.descending);
 
         let header_pos = Pos2::new(30.0, 255.0);
         pump_test_frame(
@@ -7503,10 +7431,11 @@ mod tests {
                 },
             ],
         );
-        assert_eq!(app.browse_sort.column, BrowseColumn::Name);
-        assert!(!app.browse_sort.descending);
+        assert_eq!(app.source.sort.column, BrowseColumn::Name);
+        assert!(!app.source.sort.descending);
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
@@ -7562,13 +7491,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+            if app.source.pending.is_none() && app.source.pending_filter.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
@@ -7586,21 +7516,22 @@ mod tests {
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
-        assert_eq!(app.browse_entries.len(), 3);
+        assert_eq!(app.source.entries.len(), 3);
 
         app.file_name = "*.rs".to_string();
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-        assert!(app.browse_pending_filter.is_some());
+        assert!(app.source.pending_filter.is_some());
         std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+            if app.source.pending.is_none() && app.source.pending_filter.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
@@ -7609,12 +7540,12 @@ mod tests {
         app.clear_browse_filters();
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_pending.is_none() {
+            if app.source.pending.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(app.browse_entries.len(), 3);
+        assert_eq!(app.source.entries.len(), 3);
         assert_eq!(app.file_name, "");
     }
 
@@ -7635,13 +7566,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+            if app.source.pending.is_none() && app.source.pending_filter.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
@@ -7650,7 +7582,7 @@ mod tests {
         app.refresh_browse_now();
         for _ in 0..400 {
             pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-            if app.browse_pending.is_none() {
+            if app.source.pending.is_none() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -7666,9 +7598,10 @@ mod tests {
             app.file_name, "",
             "entering a new folder must clear the File name filter"
         );
-        assert_eq!(app.browse_root, Some(folder));
+        assert_eq!(app.source.root, Some(folder));
         let names: Vec<&str> = app
-            .browse_entries
+            .source
+            .entries
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
@@ -7720,6 +7653,713 @@ mod tests {
                     line: 0,
                 },
             ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ctrl_right_opens_destination_without_entering_the_source_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("beta");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("inside.txt"), "inside").unwrap();
+        fs::write(dir.path().join("root.txt"), "root").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.source.selection, Some(folder.clone()));
+        let root_before = app.source.root.clone();
+        let command = command_modifiers();
+
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        assert!(app.destination_open);
+        assert_eq!(
+            app.source.root, root_before,
+            "Ctrl+Right must not enter the selected Source folder"
+        );
+        assert_eq!(app.destination.root, root_before);
+        assert_eq!(app.active_pane, PaneId::Destination);
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(destination_list_id()),
+            "Ctrl+Right must focus the Destination list immediately"
+        );
+
+        // Release Ctrl+Right so the later plain Right is not treated as a
+        // repeat of the still-held key.
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key_release(Key::ArrowRight, command)],
+        );
+        for _ in 0..40 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        }
+        assert!(
+            app.destination_anim > 0.999,
+            "fold-out animation should finish"
+        );
+
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowLeft, command)],
+            command,
+        );
+        assert!(!app.destination_open);
+        assert_eq!(app.active_pane, PaneId::Source);
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
+
+        // Right alone still enters the selected folder in the Source.
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, egui::Modifiers::NONE)],
+        );
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        assert_eq!(app.source.root, Some(folder));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn destination_keeps_folder_sort_selection_and_history_across_hide_show() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("beta");
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("inside.txt");
+        fs::write(&file, "inside").unwrap();
+        fs::write(dir.path().join("root.txt"), "root").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        let source_generation = app.source.generation;
+        let destination_generation = app.destination.generation;
+        for _ in 0..30 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        }
+        assert_eq!(
+            app.source.generation, source_generation,
+            "animation frames must not re-list the Source"
+        );
+        assert_eq!(
+            app.destination.generation, destination_generation,
+            "animation frames must not re-list the Destination"
+        );
+        app.route_pane_to(
+            PaneId::Destination,
+            folder.clone(),
+            BrowseHistoryAction::Push,
+            true,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        app.destination.sort = BrowseSort {
+            column: BrowseColumn::Name,
+            descending: false,
+        };
+        app.destination.sort_entries();
+        app.destination.selection = Some(file.clone());
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+
+        let source_root = app.source.root.clone();
+        let source_sort = app.source.sort;
+        let source_history = app.source.history.clone();
+
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowLeft, command)],
+            command,
+        );
+        assert!(!app.destination_open);
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+
+        assert_eq!(app.destination.root, Some(folder.clone()));
+        assert_eq!(app.destination.sort.column, BrowseColumn::Name);
+        assert!(!app.destination.sort.descending);
+        assert_eq!(app.destination.selection, Some(file));
+        assert!(
+            app.destination.history.len() >= 2,
+            "Destination history must survive hiding the pane"
+        );
+        assert_eq!(app.source.root, source_root);
+        assert_eq!(app.source.sort, source_sort);
+        assert_eq!(app.source.history, source_history);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn tab_switches_panes_only_from_file_lists() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alpha.txt"), "a").unwrap();
+        fs::write(dir.path().join("beta.txt"), "b").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+
+        // Focus the Source browse list via In + Down.
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::L, command)],
+            command,
+        );
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(browse_list_id())
+        );
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.active_pane, PaneId::Destination);
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(destination_list_id())
+        );
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Tab, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.active_pane, PaneId::Source);
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(browse_list_id())
+        );
+
+        // A text field keeps its normal Tab behavior and does not switch panes.
+        let command_shift = command_shift_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::L, command_shift)],
+            command_shift,
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("dest_path"))));
+        assert_eq!(app.active_pane, PaneId::Destination);
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Tab, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(
+            app.active_pane,
+            PaneId::Destination,
+            "Tab in the Destination path field must not switch panes"
+        );
+        assert!(app.destination_open);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn f5_f6_and_ctrl_r_use_the_source_selection_and_destination_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("alpha.txt");
+        fs::write(&file, "a").unwrap();
+        let destination = dir.path().join("dest");
+        fs::create_dir(&destination).unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        app.route_pane_to(
+            PaneId::Destination,
+            destination.clone(),
+            BrowseHistoryAction::Reset,
+            true,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        app.source.selection = Some(file.clone());
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+
+        // F5 opens the Copy dialog for the Source selection and Destination.
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F5, egui::Modifiers::NONE)],
+        );
+        let dialog = app
+            .file_op_dialog
+            .as_ref()
+            .expect("F5 should open the copy dialog");
+        assert_eq!(dialog.kind, FileOpKind::Copy);
+        assert_eq!(dialog.sources, vec![file.clone()]);
+        assert_eq!(dialog.destination, destination);
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(app.file_op_dialog.is_none());
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F6, egui::Modifiers::NONE)],
+        );
+        assert_eq!(
+            app.file_op_dialog.as_ref().map(|dialog| dialog.kind),
+            Some(FileOpKind::Move)
+        );
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert!(app.file_op_dialog.is_none());
+
+        // Ctrl+R refreshes the active Destination pane.
+        let destination_generation = app.destination.generation;
+        let source_generation = app.source.generation;
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::R, command)],
+            command,
+        );
+        assert_eq!(app.destination.generation, destination_generation + 1);
+        assert_eq!(app.source.generation, source_generation);
+
+        // Focus the Source list and refresh Source instead.
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::L, command)],
+            command,
+        );
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        let source_generation = app.source.generation;
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::R, command)],
+            command,
+        );
+        assert_eq!(app.source.generation, source_generation + 1);
+
+        // F5 with no source selection shows a message-bar hint.
+        app.source.selection = None;
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F5, egui::Modifiers::NONE)],
+        );
+        assert!(app.file_op_dialog.is_none());
+        assert!(app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Select a Source item")));
+
+        // F5 with the Destination closed shows a message-bar hint.
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowLeft, command)],
+            command,
+        );
+        assert!(!app.destination_open);
+        app.source.selection = Some(file);
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F5, egui::Modifiers::NONE)],
+        );
+        assert!(app.file_op_dialog.is_none());
+        assert!(app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Open the Destination pane")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn f5_copy_confirmation_runs_in_background_and_refreshes_the_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("alpha.txt");
+        fs::write(&file, "payload").unwrap();
+        let destination = dir.path().join("dest");
+        fs::create_dir(&destination).unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        app.route_pane_to(
+            PaneId::Destination,
+            destination.clone(),
+            BrowseHistoryAction::Reset,
+            true,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        app.source.selection = Some(file.clone());
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F5, egui::Modifiers::NONE)],
+        );
+        // The dialog is rendered once so its default button gets focus.
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Enter, egui::Modifiers::NONE)],
+        );
+
+        let mut finished = false;
+        for _ in 0..800 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+            if app.planning_file_op.is_none()
+                && app.file_op_running.is_none()
+                && app
+                    .notice
+                    .as_deref()
+                    .is_some_and(|notice| notice.contains("Copy complete"))
+            {
+                finished = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished, "copy should finish");
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        assert!(destination.join("alpha.txt").exists());
+        assert!(file.exists(), "copy must keep the source");
+        assert_eq!(
+            app.destination.selection,
+            Some(destination.join("alpha.txt"))
+        );
+        assert!(app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("Copy complete")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn destination_path_validates_commits_and_escape_returns_to_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir(&sub).unwrap();
+        fs::write(sub.join("inside.txt"), "inside").unwrap();
+        fs::write(dir.path().join("root.txt"), "root").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+
+        let command_shift = command_shift_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::L, command_shift)],
+            command_shift,
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("dest_path"))));
+        assert_eq!(app.active_pane, PaneId::Destination);
+
+        // Esc in the Destination path returns focus to the Source and never
+        // collapses the panel.
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Escape, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(app.destination_open);
+        assert_eq!(app.active_pane, PaneId::Source);
+        assert!(ctx.memory(|memory| memory.has_focus(browse_list_id())));
+
+        // Esc in the Destination list returns to the Destination path field.
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert_eq!(
+            ctx.memory(|memory| memory.focused()),
+            Some(destination_list_id())
+        );
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Escape, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("dest_path"))));
+        assert!(app.destination_open);
+
+        let root_before = app.destination.root.clone();
+        app.destination.path_input = dir.path().join("missing").display().to_string();
+        app.commit_destination_path();
+        assert!(app.destination.path_error.is_some());
+        assert_eq!(app.destination.root, root_before);
+        assert!(app
+            .active_callouts()
+            .iter()
+            .any(|(_, text)| text.contains("Destination folder")));
+
+        app.destination.path_input = sub.display().to_string();
+        app.commit_destination_path();
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        assert!(app.destination.path_error.is_none());
+        assert_eq!(app.destination.root, Some(sub));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn source_search_results_stay_visible_while_destination_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let hit = dir.path().join("alpha.txt");
+        fs::write(&hit, "needle here\n").unwrap();
+        let destination = dir.path().join("dest");
+        fs::create_dir(&destination).unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        app.pattern = "needle".to_string();
+        app.start_search();
+        wait_for_test_search(&ctx, &mut app, &mut frame);
+        assert!(!app.browse_mode);
+        assert!(!app.rows.is_empty());
+
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        assert!(app.destination_open);
+        assert!(!app.browse_mode, "Source must stay in search-results mode");
+        assert!(
+            !app.rows.is_empty(),
+            "Source search results must stay rendered"
+        );
+        assert!(!app.destination.entries.is_empty());
+        app.route_pane_to(
+            PaneId::Destination,
+            destination.clone(),
+            BrowseHistoryAction::Reset,
+            true,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+
+        app.selection = Some(Selection::Header(0));
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F5, egui::Modifiers::NONE)],
+        );
+        let dialog = app
+            .file_op_dialog
+            .as_ref()
+            .expect("F5 should use the selected search result");
+        assert_eq!(dialog.sources, vec![hit]);
+        assert_eq!(dialog.destination, destination);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn f5_conflict_dialog_defaults_to_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("alpha.txt");
+        fs::write(&file, "new").unwrap();
+        let destination = dir.path().join("dest");
+        fs::create_dir(&destination).unwrap();
+        fs::write(destination.join("alpha.txt"), "old").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        let command = command_modifiers();
+        pump_test_frame_with_modifiers(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowRight, command)],
+            command,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        app.route_pane_to(
+            PaneId::Destination,
+            destination.clone(),
+            BrowseHistoryAction::Reset,
+            true,
+        );
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        app.source.selection = Some(file.clone());
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::F5, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Enter, egui::Modifiers::NONE)],
+        );
+        for _ in 0..400 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+            if app.conflict_dialog.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            app.conflict_dialog.is_some(),
+            "existing target should conflict"
+        );
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Enter, egui::Modifiers::NONE)],
+        );
+
+        let mut finished = false;
+        for _ in 0..800 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+            if app.file_op_running.is_none()
+                && app
+                    .notice
+                    .as_deref()
+                    .is_some_and(|notice| notice.contains("Copy complete"))
+            {
+                finished = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished);
+        wait_for_test_destination(&ctx, &mut app, &mut frame);
+        assert_eq!(
+            fs::read_to_string(destination.join("alpha.txt")).unwrap(),
+            "old",
+            "the safe default must keep the existing destination file"
+        );
+        assert!(file.exists());
+        assert!(
+            app.notice.as_deref().is_some_and(
+                |notice| notice.contains("Copy complete") && notice.contains("skipped 1")
+            )
         );
     }
 }

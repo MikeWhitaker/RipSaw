@@ -1178,6 +1178,40 @@ pub fn key_hint_row(
     }
 }
 
+/// Paints a rotating progress arc at the current egui time. Unlike
+/// [`egui::Spinner`], this never requests a repaint itself: the caller's
+/// `request_repaint_after` tick drives the animation, while user input and
+/// worker wakeups can still trigger an earlier frame.
+pub fn paint_progress_indicator(ui: &Ui, rect: Rect, color: Color32) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let radius = (rect.height() / 2.0) - 2.0;
+    let n_points = 20;
+    let time = ui.input(|input| input.time);
+    let start_angle = time * std::f64::consts::TAU;
+    let end_angle = start_angle + 240f64.to_radians() * time.sin();
+    let points: Vec<Pos2> = (0..n_points)
+        .map(|i| {
+            let t = i as f64 / n_points as f64;
+            let angle = start_angle + (end_angle - start_angle) * t;
+            let (sin, cos) = angle.sin_cos();
+            rect.center() + radius * Vec2::new(cos as f32, sin as f32)
+        })
+        .collect();
+    ui.painter()
+        .add(egui::Shape::line(points, Stroke::new(3.0_f32, color)));
+}
+
+/// Allocates a fixed-size progress indicator and reports it as a progress
+/// widget for accessibility. It relies on the caller scheduling repaints.
+pub fn progress_indicator(ui: &mut Ui, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    response.widget_info(|| WidgetInfo::new(WidgetType::ProgressIndicator));
+    paint_progress_indicator(ui, rect, color);
+    response
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1,10 +1,11 @@
 # Keyboard navigation plan
 
 Status: implemented in the app. List cursors, Down/Up handoffs, layered Esc,
-direct pane/filter shortcuts, F6 cycling, the F1 shortcut reference,
-type-to-search, Browse sort keys, and dialog focus restoration are in place.
-Optional polish such as smart reselection after folder navigation and a
-theme-by-theme contrast audit remains future work.
+direct pane/filter shortcuts, Ctrl+Tab focus-stop cycling, the F1 shortcut
+reference, type-to-search, Browse sort keys, dual-pane switching, and dialog
+focus restoration are in place. Optional polish such as smart reselection
+after folder navigation and a theme-by-theme contrast audit remains future
+work.
 
 The goal is that a power user can launch the app, search, browse, open results,
 fold files, reach filters, and get back to editing the query without touching
@@ -15,9 +16,11 @@ different state from the keyboard.
 
 - **Find** was focused at startup (now **File name** is the default field).
   **Enter** in Find/In runs a search, **Esc**
-  cancels a running search, **F5** reloads Browse, and **Alt+Up/Left/Right**
-  navigate Browse. **Tab** accepts an inline ghost suggestion; the next Tab
-  moves focus.
+  cancels a running search, **Ctrl+R** refreshes Browse, and
+  **Alt+Up/Left/Right** navigate Browse. **Tab** accepts an inline ghost
+  suggestion; the next Tab moves focus. (The first implementation used F5 for
+  Refresh and F6 for focus cycling; those keys now mean Copy and Move, and
+  Refresh/focus cycling moved to Ctrl+R and Ctrl+Tab.)
 - Browse rows and search result rows can only be selected with the mouse.
   Search results have no arrow-key navigation, no keyboard opening, and no
   keyboard folding. Browse has Enter only after a row has been clicked, and no
@@ -60,8 +63,10 @@ avoids accidentally opening a hit when the user only meant to search.
 
 ## Key map
 
-These have no conflicts with the existing Enter/Esc/Tab/F5/Alt-arrow bindings.
+These have no conflicts with the existing Enter/Esc/Tab/Alt-arrow bindings.
 Direct-focus shortcuts select the existing field text so typing replaces it.
+F5/F6 moved from Refresh/focus cycling to the file-operation commands; Ctrl+R
+and Ctrl+Tab/Ctrl+Shift+Tab replaced them.
 
 ### Global and pane focus
 
@@ -70,15 +75,21 @@ Direct-focus shortcuts select the existing field text so typing replaces it.
 | Startup | Focus **File name**, the first field at the top |
 | `Ctrl+F` | Focus **Find**, with the current query selected |
 | `Ctrl+L` | Focus **In**, with the current path selected |
+| `Ctrl+Shift+L` | Open the Destination if necessary and focus its path field |
 | `Ctrl+Shift+F` | Open Filters if closed and focus **Include**. If Filters already has focus, hide it and return to Find. If Filters is open and focus is elsewhere, focus it without hiding it. |
-| `F6` / `Shift+F6` | Next/previous pane: File name → Find → In → Filters (only when open) → results/Browse list |
+| `Ctrl+Right` / `Ctrl+Left` | Open/focus the Destination, or retract it and return to the Source |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` | Next/previous focus stop: File name → Find → In → Destination path (when open) → Filters (only when open) → results/Browse list → Destination list (when open) |
 | `Ctrl+,` | Open Preferences |
 | `F1` | Open the keyboard shortcut reference |
-| `F5` | Reload Browse (existing) |
+| `Ctrl+R` | Refresh the active file pane |
+| `F5` / `F6` | Copy / Move the Source selection to the Destination folder |
 
 `Tab`/`Shift+Tab` still reaches every existing control, including buttons, mode
-segments, chips, the context stepper, and Preferences. F6 is the fast path, not
-the only path. The bottom message bar has no focus stop.
+segments, chips, the context stepper, and Preferences. While focus is in either
+file list (Source Browse rows, Source search results, or Destination rows),
+`Tab`/`Shift+Tab` switch the active pane and keep focus on a list; text-field
+Tab behavior (including ghost acceptance) is unchanged. Ctrl+Tab is the fast
+focus-stop path, not the only path. The bottom message bar has no focus stop.
 
 ### Text fields
 
@@ -114,21 +125,30 @@ the only path. The bottom message bar has no focus stop.
 | Typing a printable character | Append to **File name**, move focus there, and filter the listing |
 | `Right` | Enter the selected folder; no-op on a file |
 | `Left` | Go to the parent folder |
-| `Alt+Left` / `Alt+Right` | Back / forward through Browse history (existing) |
-| `Alt+Up` | Go to the parent folder (existing) |
-| `F5` | Reload the folder (existing) |
-| `Esc` | Return to In |
+| `Alt+Left` / `Alt+Right` | Back / forward through the active pane's Browse history |
+| `Alt+Up` | Go to the parent folder |
+| `Ctrl+R` | Refresh the active folder |
+| `Tab` / `Shift+Tab` | Switch the active pane while focus stays on a file list |
+| `F5` / `F6` | Copy / Move the Source selection to the Destination folder |
+| `Esc` | Return to this pane's path control (In for Source, the Destination path field for Destination) |
+
+The Destination list behaves the same way. Its `Esc` returns to the Destination
+path field, and `Esc` in the Destination path field returns focus to the
+Source. Esc never collapses the Destination. Typing in the Destination list
+selects a row by prefix instead of editing the Source File name filter.
 
 ### Implemented power shortcuts
 
 - **Type-to-search/filter from a list:** typing a printable character other
   than Space focuses Find in the results list and appends to the current query
-  at the end; Enter still starts the search. In Browse, typing appends to
-  File name and filters files and folders. Ctrl+F selects all, so Ctrl+F
-  followed by typing replaces the query. Space, Enter, arrows, F-keys, and
-  modified keys keep their list meanings.
-- **Browse sort:** `Ctrl+1` / `Ctrl+2` / `Ctrl+3` sort by Name / Modified /
-  Size, with the same direction-toggle behavior as the headers.
+  at the end; Enter still starts the search. In Source Browse, typing appends
+  to File name and filters files and folders. In the Destination, typing
+  selects a row by prefix. Ctrl+F selects all, so Ctrl+F followed by typing
+  replaces the query. Space, Enter, arrows, F-keys, and modified keys keep
+  their list meanings.
+- **Browse sort:** `Ctrl+1` / `Ctrl+2` / `Ctrl+3` sort the active file pane by
+  Name / Modified / Size, with the same direction-toggle behavior as the
+  headers.
 
 Entering a folder selects its first row (implemented above). Future polish:
 going up/back/forward could reselect the folder navigated from when possible.
@@ -185,17 +205,18 @@ going up/back/forward could reselect the folder navigated from when possible.
   the cursor should not scan every row and every keypress should not rebuild
   the row list. The rows are virtualized, so scroll the selected row into view
   and resolve selection from the row index, not from the visible range.
-- Direct focus (`Ctrl+F`, `Ctrl+L`, `Ctrl+Shift+F`) requests focus and uses
-  `TextEditState` to select all existing text. F6 moves focus without selecting
-  field text; entering a list still selects its preserved or first row.
+- Direct focus (`Ctrl+F`, `Ctrl+L`, `Ctrl+Shift+F`, `Ctrl+Shift+L`) requests
+  focus and uses `TextEditState` to select all existing text. Ctrl+Tab moves
+  focus without selecting field text; entering a list still selects its
+  preserved or first row.
 - Type-to-search must append from the key/text event in the same frame; a field
   focused on a later frame will not see that event. Ignore it while a dialog is
   open or a modifier (Ctrl/Alt/Shift) is held.
 - Route keys by focus target instead of adding more independent Enter/Esc
   handlers. In particular, there must be one definition of Esc priority and one
   owner for list Enter so a key cannot both navigate and trigger a field/button.
-- Preserve the existing Tab-to-accept-ghost behavior exactly; F6 and the direct
-  focus shortcuts bypass it.
+- Preserve the existing Tab-to-accept-ghost behavior exactly; Ctrl+Tab and the
+  direct focus shortcuts bypass it.
 
 ## Phases
 
@@ -215,7 +236,8 @@ Tab.
 
 ### Phase 2 — Direct commands and discoverability
 
-- Ctrl+F, Ctrl+L, Ctrl+Shift+F, F6/Shift+F6, Ctrl+, and F1.
+- Ctrl+F, Ctrl+L, Ctrl+Shift+L, Ctrl+Shift+F, Ctrl+Right/Left,
+  Ctrl+Tab/Ctrl+Shift+Tab, Ctrl+, and F1.
 - F1 reference window; tooltip shortcut hints.
 - Dialog keyboard handling and focus restoration; background shortcuts suspended
   while a dialog is open.
@@ -240,11 +262,13 @@ Manual scenarios:
    Find → Enter → wait/stream → Down → Up/Down → Space/Left/Right → Enter opens
    → return to app → selection unchanged.
 2. Launch → In (Ctrl+L) → Enter path → Down → arrows → Right/Enter enters
-   folder → Left/Alt+Left/Alt+Right → F5 → Ctrl+F → type → Enter.
+   folder → Left/Alt+Left/Alt+Right → Ctrl+R → Ctrl+F → type → Enter.
 3. Ctrl+Shift+F opens and focuses Filters (Include); Tab/Space/Enter edit
    filters; Esc returns to Find; Down enters results.
-4. F6/Shift+F6 cycles panes; closed Filters are skipped; focus ring is always
-   visible; Tab never walks individual rows.
+4. Ctrl+Tab/Ctrl+Shift+Tab cycles focus stops; closed Filters are skipped;
+   Ctrl+Right opens and focuses the Destination; Ctrl+Left retracts it; Tab
+   between file lists switches panes; focus ring is always visible; Tab never
+   walks individual rows.
 5. Ctrl+, then Esc closes Preferences and restores focus; F1 opens and closes
    the shortcut reference; background shortcuts do not fire while either is
    open.
@@ -265,5 +289,5 @@ Automated coverage:
 - No automatic focus jump into results after a search; Down is explicit.
 - No vim/leader modes, configurable key bindings, or command palette in this
   pass.
-- No change to the inline-suggestion Tab contract or to the existing Browse
-  refresh/history shortcuts.
+- No change to the inline-suggestion Tab contract or to the Browse
+  history shortcuts. Refresh is now Ctrl+R, and F5/F6 are file operations.

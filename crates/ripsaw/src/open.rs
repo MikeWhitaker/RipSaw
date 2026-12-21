@@ -103,10 +103,13 @@ fn spawn_command(program: &str, args: &[String]) -> Result<(), String> {
         Command::new(&resolved)
     };
     command.args(args);
-    if is_batch {
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    // Editor commands are frequently console-subsystem launchers (Sublime's
+    // `subl.exe` and `.cmd` shims, for example). Spawning one from this GUI
+    // process without `CREATE_NO_WINDOW` allocates a console and flashes a DOS
+    // box. Hiding the console leaves GUI editors unaffected; it only keeps a
+    // wrapper's console window off screen.
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
     command
         .spawn()
         .map(|_| ())
@@ -384,6 +387,50 @@ mod tests {
                 "7".to_string()
             ],
             "recorded command arguments; raw file: {last_seen:?}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn console_editor_launchers_do_not_open_a_console_window() {
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("console-window.ps1");
+        let recorded = dir.path().join("console-window.txt");
+        std::fs::write(
+            &script,
+            "param([string]$OutPath)\r\n\
+             $sig = '[DllImport(\"kernel32.dll\")] public static extern System.IntPtr GetConsoleWindow();'\r\n\
+             Add-Type -MemberDefinition $sig -Name ConsoleWindow -Namespace RipSawTest | Out-Null\r\n\
+             [RipSawTest.ConsoleWindow]::GetConsoleWindow().ToInt64() | Set-Content -LiteralPath $OutPath -Encoding ascii\r\n",
+        )
+        .unwrap();
+
+        let template = format!(
+            "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" \"{}\"",
+            script.display(),
+            recorded.display()
+        );
+        let editor = ResolvedEditor::from_template(&template).unwrap();
+        let file = dir.path().join("file.txt");
+        std::fs::write(&file, "content").unwrap();
+        editor.open(&file, 1, 1).unwrap();
+
+        let mut last_seen = String::new();
+        for _ in 0..240 {
+            if let Ok(text) = std::fs::read_to_string(&recorded) {
+                last_seen = text;
+                if !last_seen.trim().is_empty() {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(
+            last_seen.trim(),
+            "0",
+            "a console-subsystem editor launcher must not get a console window: {last_seen:?}"
         );
     }
 }

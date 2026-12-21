@@ -252,32 +252,43 @@ reference (also available from the top menu bar's **Shortcuts** item and from
 **Preferences**).
 
 - **Panes:** **File name** is focused at startup. **Ctrl+F** focuses Find,
-  **Ctrl+L** focuses In, **Ctrl+Shift+F** opens/focuses Filters (focusing
-  Include; pressing it again while Filters has focus hides it), **F6** /
-  **Shift+F6** cycle File name, Find, In, Filters (when open), and the
-  results/Browse list, **Ctrl+,** opens Preferences, and **F1** opens the
-  shortcut list. Direct focus shortcuts select existing text so typing
-  replaces it.
+  **Ctrl+L** focuses In, **Ctrl+Shift+L** focuses the Destination path,
+  **Ctrl+Shift+F** opens/focuses Filters (focusing Include; pressing it again
+  while Filters has focus hides it), **Ctrl+Right** opens/focuses the
+  Destination, **Ctrl+Left** retracts it, **Ctrl+Tab** / **Ctrl+Shift+Tab**
+  cycle File name, Find, In, the Destination path (when open), Filters (when
+  open), the results/Browse list, and the Destination list (when open),
+  **Ctrl+,** opens Preferences, and **F1** opens the shortcut list. Direct
+  focus shortcuts select existing text so typing replaces it.
+- **Dual panes:** The Source keeps In; the Destination has its own editable
+  path field in its strip. Clicking a pane makes it active (accent outline and
+  stronger Source/Destination label). While focus is in either file list,
+  **Tab** / **Shift+Tab** switch the active pane and keep focus on the list;
+  text-field Tab behavior is unchanged.
 - **Lists:** Tab treats each list as a single stop. Up/Down move the cursor,
   PageUp/PageDown move a page, Home/End jump to the ends, Enter opens the
   selection, and Space folds a result header. Down from Find or In enters the
   visible list without skipping its first row; Up from the first row returns to
-  Find (search results) or In (Browse). In results, Left selects a line's header
-  or collapses a header, and Right expands a header or selects its first line.
-  In Browse, Right/Enter enter a folder and Left goes to the parent; F5 and
-  Alt+Left/Right/Up keep their existing navigation.
+  Find (search results) or In (Browse), and in the Destination it returns to the
+  Destination path field. In results, Left selects a line's header or collapses
+  a header, and Right expands a header or selects its first line. In Browse,
+  Right/Enter enter a folder and Left goes to the parent. **Ctrl+R** refreshes
+  the active folder; Alt+Left/Right/Up navigate the active pane's history.
+  **F5** copies and **F6** moves the Source selection to the Destination folder.
 - **Type to filter/search:** typing a printable character other than Space while
-  the results list has focus moves to Find and appends to the query; in Browse,
-  typing appends to **File name** and filters files and folders (Space keeps its
-  list action). **Ctrl+F** selects the whole query so typing replaces it. Enter
-  still starts the search from Find.
+  the results list has focus moves to Find and appends to the query; in Source
+  Browse, typing appends to **File name** and filters files and folders (Space
+  keeps its list action); in the Destination, typing selects a row by prefix.
+  **Ctrl+F** selects the whole query so typing replaces it. Enter still starts
+  the search from Find.
 - **Tab:** accepts a visible ghost suggestion; the next Tab moves focus. An
   empty File name field shows no suggestion, so Tab goes straight to Find.
 - **Esc order:** close dialog → dismiss inline suggestion → cancel running
-  search → return from a list/control to Find or In → no-op. Esc never clears
-  text.
-- **Browse sorting:** Ctrl+1/2/3 sort by Name/Modified/Size with the same
-  direction toggle as the column headers.
+  search → return from a list/control to Find or In/Destination path → no-op.
+  Esc in the Destination path field returns focus to the Source. Esc never
+  clears text and never collapses the Destination.
+- **Browse sorting:** Ctrl+1/2/3 sort the active file pane by
+  Name/Modified/Size with the same direction toggle as the column headers.
 - Mouse and keyboard share the same selection. Keyboard movement scrolls the
   selected row into view, and a focus ring marks the active list row.
 
@@ -286,10 +297,14 @@ the full interaction rules and implementation notes.
 
 ### Browse mode
 
-When no search is showing — at startup or after Find is cleared — the results
+When no search is showing — at startup or after Find is cleared — the Source
 pane lists the folders and files directly inside **In**. It uses the same
 hidden, gitignore, and file filters as search, so it previews the scope a
-search would scan.
+search would scan. A second **Destination** pane folds out from the right edge
+with **Ctrl+Right**; it uses the same Browse table with independent folder,
+sort, selection, history, and loading state. The Destination always shows a
+folder listing and has its own editable path field, while the Source keeps its
+search-results view when a search is running.
 
 - **Table:** the Name, Type, Modified, and Size headers sort. Folders always
   appear above files and are sorted separately. The default is Modified
@@ -308,13 +323,16 @@ search would scan.
   also explains why it is outside search scope. The tooltip stays while the
   pointer keeps moving and dismisses after about three seconds of stillness;
   moving the pointer again shows it.
-- **Navigation:** entering a folder changes the scope and adds it to Browse
-  history. **Up** or Alt+Up goes to the parent; Alt+Left/Alt+Right move through
-  history. Changing to a different folder — by entering it, Up, history, the
-  Browse dialog, or editing In — clears the File name filter so the new folder
-  is shown in full; Refresh/F5 keeps the current filter. Edits to In commit on
-  Enter or focus loss. An invalid path shows an error and leaves the current
-  table in place. Choosing a folder with **Browse** commits the new scope.
+- **Navigation:** entering a folder changes the scope and adds it to that
+  pane's Browse history. **Up** or Alt+Up goes to the parent; Alt+Left/Alt+Right
+  move through the active pane's history. Changing to a different folder — by
+  entering it, Up, history, the Browse dialog, or editing In — clears the File
+  name filter so the new folder is shown in full; Refresh/Ctrl+R keeps the
+  current filter. Edits to In commit on Enter or focus loss. An invalid path
+  shows an error and leaves the current table in place. Choosing a folder with
+  **Browse** commits the new Source scope. Destination navigation uses its own
+  path field (Enter commits; an invalid path is reported without changing the
+  current folder).
 - **Filters:** hidden/gitignore rules, Exclude binary files, File name,
   Include, and Exclude all apply. File name is the first field at the top, so
   name/extension filtering works without opening the Filters panel. In Browse,
@@ -325,13 +343,37 @@ search would scan.
   are ordinary, searchable rows. Text filters update live after a short pause;
   hidden, gitignore, binary, fuzzy-file-name, and case changes apply
   immediately.
-- **Freshness:** the list reloads when the window regains focus, on F5, or with
-  **Refresh**. A search refreshes it the next time Browse is shown. Selection is
-  preserved where the item still exists.
+- **Freshness:** the active list reloads when the window regains focus, on
+  **Ctrl+R**, or with **Refresh**. A search refreshes the Source the next time
+  Browse is shown. Selection is preserved where the item still exists.
+- **Source and Destination:** **Ctrl+Right** opens the Destination with a
+  ~200 ms ease-out fold-out and moves focus into its list; **Ctrl+Left**
+  retracts it (~140 ms) and returns focus to the Source. On first open in a
+  session the Destination starts in the Source's current folder; while hidden
+  and reopened it keeps its folder, sort, and selection. Each pane narrows its
+  columns as it gets smaller (Type first, then Modified) and remains usable at
+  the 780x480 minimum size. The Source File name filter affects only the Source
+  table. The Source strip chevron (or the search-summary chevron while a search
+  is running) opens and closes the Destination without covering a scrollbar.
+- **File operations (Copy/Move):** **F5** copies and **F6** moves the Source
+  selection (a selected file, folder, or search-result file) into the
+  Destination folder, whichever pane is active. A compact dialog shows the
+  source and destination; Enter confirms the focused default and Esc cancels.
+  Validation and conflict pre-scan run on a background planning thread (a
+  short Cancelable **Checking destination…** dialog). Existing top-level
+  targets trigger a Replace/Skip/Cancel conflict dialog with an **Apply to all**
+  option (Skip is the safe default). Copy is recursive and
+  chunked, cancels promptly, and writes through a temporary file so an existing
+  target is never half-written. Same-volume moves use rename; cross-volume moves
+  copy and commit first, then delete the source. Junctions and directory
+  symlinks are never traversed. Progress is shown in a modal dialog with a
+  Cancel button (Esc cancels); completion refreshes the affected panes, selects
+  the Destination result when visible, and summarizes copied/moved/skipped/
+  failed counts in the message bar.
 - **Search handoff:** typing in Find leaves Browse in place until Enter or
   **Search** starts the search. Clearing Find returns to Browse and cancels an
   in-flight search. No-match and cancelled search states stay visible while a
-  query is present.
+  query is present. The Destination keeps showing its folder listing throughout.
 - **Empty states:** an empty folder, a fully filtered table (with **Clear
   filters**), and an unreadable folder are distinguished instead of showing a
   blank pane.
@@ -507,7 +549,9 @@ If no editor is found, the app falls back to the Windows default application;
 that opens the file but cannot jump to the line. The command template is read
 at app startup, so restart after editing the INI. The program is spawned
 directly (with a `cmd.exe /C` fallback for `.cmd`/`.bat` launchers), not
-through shell expansion of the placeholders.
+through shell expansion of the placeholders. The launch suppresses the console
+window, so console-subsystem launchers such as Sublime's `subl.exe` and `.cmd`
+shims do not flash a DOS box before the editor opens.
 
 The settings warning is shown in the window and the detected editor is shown
 in the empty state and in the **Filters** panel (`Open with: ...`).
@@ -580,11 +624,11 @@ python .\scripts\test_wdx.py
 
 Current verification:
 
-- **128 Rust tests pass**: 41 core tests (context grouping, regex/literal/fuzzy,
+- **153 Rust tests pass**: 41 core tests (context grouping, regex/literal/fuzzy,
   filters, UTF-16, binary classification/filtering, cache, first-match-only,
   plus immediate one-level Browse listings, folder-preserving globs,
   file-name/hidden/gitignore/binary filtering, and invalid-filter/root
-  validation), 6 plugin tests, and 81 app tests (including inline-completion
+  validation), 6 plugin tests, and 106 app tests (including inline-completion
   candidate generation, glob
   segment preservation, ranking/caps, history escaping and round-trip,
   temp-dir path resolution, directory completion, live extension/noise
@@ -601,7 +645,14 @@ Current verification:
   cursors, Down/Up handoffs, result folding, Browse enter/parent, Esc and
   dialog focus restoration, type-to-search, direct pane/filter shortcuts,
   Browse sort shortcuts, empty-folder focus return, nearest-row selection on
-  refresh, and the shortcut overlay fitting 780x480).
+  refresh, and the shortcut overlay fitting 780x480), plus dual-pane coverage:
+  Ctrl+Right opening without entering the Source folder, Destination
+  hide/show state preservation, Tab pane switching from lists only, F5/F6
+  semantics and Ctrl+R refresh, Destination path validation/Esc layering,
+  search results staying visible with the Destination open, stale listing
+  rejection and independent pane state, recursive copy/move and conflict
+  planning, same-path/into-self guards, cancellation cleanup, cross-volume
+  move fallback, and the copy confirmation running in the background.
 - `scripts\test_wdx.py` passes. It loads a copy of `dist\rg_tc.wdx64` with its
   sidecar INI from a temp directory and checks field enumeration, SDK return
   values, `FirstMatch`/`Matches`, UTF-16 and Unicode paths, binary files,
