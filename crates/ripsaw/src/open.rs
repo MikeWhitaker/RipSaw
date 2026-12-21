@@ -76,12 +76,12 @@ pub fn open_with_default(path: &Path) -> Result<String, String> {
     command.creation_flags(CREATE_NO_WINDOW);
     command.spawn().map(|_| ()).map_err(|err| {
         format!(
-            "Could not open {} with the default application: {err}",
+            "Could not open {} with its default Windows action: {err}",
             path.display()
         )
     })?;
     Ok(format!(
-        "Opened {} with the default application",
+        "Opened {} with its default Windows action",
         path.display()
     ))
 }

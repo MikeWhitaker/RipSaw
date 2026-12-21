@@ -224,9 +224,9 @@ on another key if you still want the native dialog.
   when it has a known binary/container extension (for example `.pdf`, images,
   archives, Office documents, or executables) or a NUL byte in its first
   8 KiB. Binary files are skipped before content matching; uncheck the chip
-  to search them. In Browse they remain visible but are dimmed and cannot be
-  selected or opened while this filter is on. UTF-16 files with a BOM are
-  still treated as text.
+  to search them. In Browse they remain visible but are dimmed while this
+  filter is on; they can still be selected and opened. UTF-16 files with a BOM
+  are still treated as text.
 - **Searching:** press Enter in the Find field, press Enter in File name or In
   when a query is present, or click **Search**. Results stream in as files
   finish. **Cancel** (or Esc) stops the search.
@@ -297,7 +297,9 @@ search would scan.
   Colour is never the only cue: the chip always spells out the category.
 - **Opening:** single-click selects. Double-click or press Enter with the table
   focused to open; the top **Open** button opens the same selection. Folders
-  are entered and update In; files open in the configured editor.
+  are entered and update In. Text files open in the configured editor; other
+  files, including executables, documents, images, and archives, run or open
+  through their default Windows linked action.
 - **Navigation:** entering a folder changes the scope and adds it to Browse
   history. **Up** or Alt+Up goes to the parent; Alt+Left/Alt+Right move through
   history. Edits to In commit on Enter or focus loss. An invalid path shows an
@@ -307,10 +309,11 @@ search would scan.
   Include, and Exclude all apply. File name is the first field at the top, so
   name/extension filtering works without opening the Filters panel. File name
   and glob filters affect files only; folders remain visible for navigation.
-  Binary files stay visible but are dimmed and cannot be selected or opened
-  while Exclude binary files is on; with the filter off they are ordinary,
-  searchable rows. Text filters update live after a short pause; hidden,
-  gitignore, binary, fuzzy-file-name, and case changes apply immediately.
+  Binary files stay visible but are dimmed while Exclude binary files is on,
+  showing they are outside search scope; they remain selectable and openable.
+  With the filter off they are ordinary, searchable rows. Text filters update
+  live after a short pause; hidden, gitignore, binary, fuzzy-file-name, and
+  case changes apply immediately.
 - **Freshness:** the list reloads when the window regains focus, on F5, or with
   **Refresh**. A search refreshes it the next time Browse is shown. Selection is
   preserved where the item still exists.

@@ -42,9 +42,10 @@ right.
   Executable, and Other. The icon shape and chip text carry the same meaning
   without relying on colour.
 - Binary files remain visible when Exclude binary files is on, but are drawn
-  dimmed to signal that they are outside search scope. Their rows cannot be
-  selected or opened until the filter is cleared; then they look and behave
-  like ordinary files. Search always skips excluded binary files.
+  dimmed to signal that they are outside search scope. They remain selectable
+  and openable; opening uses their default Windows action. With the filter off
+  they look like ordinary files and are also included in search. Search always
+  skips excluded binary files.
 - The default sort is Modified newest-first. A newly selected column uses its
   natural direction: Name and Type ascending, Modified descending, Size
   descending.
@@ -54,8 +55,10 @@ right.
 - Rows are selected with a single click. The selection uses the existing
   selection styling.
 - Double-click or Enter while the table has focus opens the selected row:
-  a folder is entered (the scope changes); a file opens in the configured
-  editor. The top Open button activates the same selection.
+  a folder is entered (the scope changes); a text file opens in the configured
+  editor; any other file (executables, documents, images, archives, and so on)
+  is opened through its default Windows linked action. The top Open button
+  activates the same selection.
 
 ## Visual reference
 

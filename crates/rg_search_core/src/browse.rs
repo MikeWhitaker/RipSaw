@@ -30,7 +30,8 @@ pub struct BrowseOptions {
     pub respect_gitignore: bool,
     /// Whether the desktop search filter excludes binary files. The listing
     /// still returns binary files (marked by [`BrowseEntry::binary`]) so the UI
-    /// can show them dimmed and non-selectable; only content search skips them.
+    /// can show them dimmed while still allowing them to be opened; only
+    /// content search skips them.
     pub exclude_binary: bool,
     /// Case mode used by fuzzy file-name matching, matching search behavior.
     pub case_mode: CaseMode,

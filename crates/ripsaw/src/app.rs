@@ -468,91 +468,24 @@ fn step_selectable_row(rows: &[RowRef], from: usize, steps: usize, forward: bool
 
 #[derive(Default)]
 struct BrowseListAction {
-    activate: Option<(PathBuf, bool)>,
+    activate: Option<BrowseActivation>,
     go_up: bool,
     scroll_to: Option<usize>,
 }
 
-/// Binary files stay visible in Browse, but are presented as unavailable while
-/// the Exclude binary files filter keeps them out of search scope.
-fn browse_entry_disabled(entry: &BrowseEntry, exclude_binary: bool) -> bool {
+/// A Browse row the user chose to open. Keeping the listing's binary
+/// classification here lets activation pick the default Windows action for
+/// non-text files and the configured editor for text files.
+struct BrowseActivation {
+    path: PathBuf,
+    is_dir: bool,
+    binary: bool,
+}
+
+/// Binary files stay visible in Browse and can be selected, but are dimmed
+/// while the Exclude binary files filter keeps them out of search scope.
+fn browse_entry_dimmed(entry: &BrowseEntry, exclude_binary: bool) -> bool {
     exclude_binary && entry.binary
-}
-
-fn first_selectable_browse_index(entries: &[BrowseEntry], exclude_binary: bool) -> Option<usize> {
-    entries
-        .iter()
-        .position(|entry| !browse_entry_disabled(entry, exclude_binary))
-}
-
-fn last_selectable_browse_index(entries: &[BrowseEntry], exclude_binary: bool) -> Option<usize> {
-    entries
-        .iter()
-        .rposition(|entry| !browse_entry_disabled(entry, exclude_binary))
-}
-
-fn next_selectable_browse_index(
-    entries: &[BrowseEntry],
-    from: usize,
-    exclude_binary: bool,
-) -> Option<usize> {
-    entries
-        .iter()
-        .enumerate()
-        .skip(from.saturating_add(1))
-        .find_map(|(index, entry)| (!browse_entry_disabled(entry, exclude_binary)).then_some(index))
-}
-
-fn previous_selectable_browse_index(
-    entries: &[BrowseEntry],
-    from: usize,
-    exclude_binary: bool,
-) -> Option<usize> {
-    entries[..from.min(entries.len())]
-        .iter()
-        .rposition(|entry| !browse_entry_disabled(entry, exclude_binary))
-}
-
-fn step_selectable_browse_index(
-    entries: &[BrowseEntry],
-    from: usize,
-    steps: usize,
-    forward: bool,
-    exclude_binary: bool,
-) -> usize {
-    let mut current = from;
-    for _ in 0..steps {
-        let next = if forward {
-            next_selectable_browse_index(entries, current, exclude_binary)
-        } else {
-            previous_selectable_browse_index(entries, current, exclude_binary)
-        };
-        match next {
-            Some(index) => current = index,
-            None => break,
-        }
-    }
-    current
-}
-
-fn nearest_selectable_browse_index(
-    entries: &[BrowseEntry],
-    preferred: usize,
-    exclude_binary: bool,
-) -> Option<usize> {
-    if entries.is_empty() {
-        return None;
-    }
-    let start = preferred.min(entries.len() - 1);
-    entries[start..]
-        .iter()
-        .position(|entry| !browse_entry_disabled(entry, exclude_binary))
-        .map(|offset| start + offset)
-        .or_else(|| {
-            entries[..start]
-                .iter()
-                .rposition(|entry| !browse_entry_disabled(entry, exclude_binary))
-        })
 }
 
 /// Identity and style inputs for one rendered result line. The text/span
@@ -2115,19 +2048,18 @@ impl RipSawApp {
         self.browse_loaded = true;
         self.sort_browse_entries();
         if let Some(selected) = &self.browse_selection {
-            let still_selectable = self.browse_entries.iter().any(|entry| {
-                &entry.path == selected && !browse_entry_disabled(entry, self.exclude_binary)
-            });
-            if !still_selectable {
-                self.browse_selection = previous_index
-                    .and_then(|index| {
-                        nearest_selectable_browse_index(
-                            &self.browse_entries,
-                            index,
-                            self.exclude_binary,
-                        )
+            if !self
+                .browse_entries
+                .iter()
+                .any(|entry| &entry.path == selected)
+            {
+                self.browse_selection = previous_index.and_then(|index| {
+                    (!self.browse_entries.is_empty()).then(|| {
+                        self.browse_entries[index.min(self.browse_entries.len() - 1)]
+                            .path
+                            .clone()
                     })
-                    .map(|index| self.browse_entries[index].path.clone());
+                });
             }
         }
     }
@@ -2136,9 +2068,11 @@ impl RipSawApp {
         sort_browse_entries(&mut self.browse_entries, self.browse_sort);
     }
 
-    fn activate_browse_path(&mut self, path: &Path, is_dir: bool) {
+    fn activate_browse_path(&mut self, path: &Path, is_dir: bool, binary: bool) {
         if is_dir {
             self.browse_route_to(path.to_path_buf(), BrowseHistoryAction::Push, true);
+        } else if binary {
+            self.open_default_path(path);
         } else {
             self.open_path(path, 1, 1);
         }
@@ -2157,20 +2091,7 @@ impl RipSawApp {
             self.browse_selection = None;
             return;
         };
-        if browse_entry_disabled(&entry, self.exclude_binary) {
-            return;
-        }
-        self.activate_browse_path(&entry.path, entry.is_dir);
-    }
-
-    /// Whether the Browse selection currently points at a row that can be
-    /// opened. Binary rows are not openable while they are excluded from search.
-    fn browse_selection_openable(&self) -> bool {
-        self.browse_selection.as_ref().is_some_and(|selected| {
-            self.browse_entries.iter().any(|entry| {
-                &entry.path == selected && !browse_entry_disabled(entry, self.exclude_binary)
-            })
-        })
+        self.activate_browse_path(&entry.path, entry.is_dir, entry.binary);
     }
 
     fn handle_browse_shortcuts(&mut self, ctx: &Context) {
@@ -2270,99 +2191,71 @@ impl RipSawApp {
         if self.browse_entries.is_empty() {
             return action;
         }
-        let exclude_binary = self.exclude_binary;
-        let keys = list_key_input(ui);
-        let mut index = self.browse_selection.as_ref().and_then(|selected| {
-            self.browse_entries.iter().position(|entry| {
-                &entry.path == selected && !browse_entry_disabled(entry, exclude_binary)
+        let mut index = self
+            .browse_selection
+            .as_ref()
+            .and_then(|selected| {
+                self.browse_entries
+                    .iter()
+                    .position(|entry| &entry.path == selected)
             })
-        });
-        if index.is_none() {
-            index = first_selectable_browse_index(&self.browse_entries, exclude_binary);
-        }
-        let Some(mut index) = index else {
-            // Every row is a binary file excluded from search. Keep the list
-            // useful for typing and backing out even though nothing is
-            // selectable.
-            self.browse_selection = None;
-            if keys.up {
-                self.request_input_focus(FocusField::In, FocusPlacement::Keep);
-            } else if keys.left {
-                action.go_up = true;
-            } else if !keys.text.is_empty() {
-                self.pattern.push_str(&keys.text);
-                self.request_input_focus(FocusField::Find, FocusPlacement::CaretEnd);
-            }
-            return action;
-        };
+            .unwrap_or(0);
         if list_gained_focus || self.browse_selection.is_none() {
             action.scroll_to = Some(index);
         }
         self.browse_selection = Some(self.browse_entries[index].path.clone());
 
+        let keys = list_key_input(ui);
         let page = page_rows.max(1);
+        let last = self.browse_entries.len() - 1;
         let mut moved = false;
 
         if keys.up {
-            if let Some(previous) =
-                previous_selectable_browse_index(&self.browse_entries, index, exclude_binary)
-            {
-                index = previous;
-                moved = true;
-            } else {
+            if index == 0 {
                 self.request_input_focus(FocusField::In, FocusPlacement::Keep);
                 return action;
             }
+            index -= 1;
+            moved = true;
         } else if keys.down {
-            if let Some(next) =
-                next_selectable_browse_index(&self.browse_entries, index, exclude_binary)
-            {
-                index = next;
+            if index < last {
+                index += 1;
                 moved = true;
             }
         } else if keys.page_up {
-            let target = step_selectable_browse_index(
-                &self.browse_entries,
-                index,
-                page,
-                false,
-                exclude_binary,
-            );
+            let target = index.saturating_sub(page);
             moved = target != index;
             index = target;
         } else if keys.page_down {
-            let target = step_selectable_browse_index(
-                &self.browse_entries,
-                index,
-                page,
-                true,
-                exclude_binary,
-            );
+            let target = (index + page).min(last);
             moved = target != index;
             index = target;
         } else if keys.home {
-            if let Some(first) = first_selectable_browse_index(&self.browse_entries, exclude_binary)
-            {
-                moved = first != index;
-                index = first;
-            }
+            moved = index != 0;
+            index = 0;
         } else if keys.end {
-            if let Some(last) = last_selectable_browse_index(&self.browse_entries, exclude_binary) {
-                moved = last != index;
-                index = last;
-            }
+            moved = index != last;
+            index = last;
         } else if keys.left {
             action.go_up = true;
             return action;
         } else if keys.right {
             let entry = &self.browse_entries[index];
             if entry.is_dir {
-                action.activate = Some((entry.path.clone(), true));
+                action.activate = Some(BrowseActivation {
+                    path: entry.path.clone(),
+                    is_dir: true,
+                    binary: entry.binary,
+                });
             }
             return action;
         } else if keys.enter {
             let entry = &self.browse_entries[index];
-            action.activate = Some((entry.path.clone(), entry.is_dir));
+            action.activate = Some(BrowseActivation {
+                path: entry.path.clone(),
+                is_dir: entry.is_dir,
+                binary: entry.binary,
+            });
             return action;
         } else if !keys.text.is_empty() {
             self.pattern.push_str(&keys.text);
@@ -2514,6 +2407,17 @@ impl RipSawApp {
                 )
             })
         };
+        self.apply_open_outcome(outcome);
+    }
+
+    /// Open a non-text Browse file through its default Windows association:
+    /// executables run, and documents, images, archives, and other linked types
+    /// use whatever action Windows defines for them.
+    fn open_default_path(&mut self, path: &Path) {
+        self.apply_open_outcome(open_with_default(path));
+    }
+
+    fn apply_open_outcome(&mut self, outcome: Result<String, String>) {
         match outcome {
             Ok(message) => {
                 self.error = None;
@@ -2971,7 +2875,7 @@ impl RipSawApp {
             Vec2::new(OPEN_WIDTH, field_height),
         );
         let open_enabled = if self.browse_mode {
-            self.browse_selection_openable()
+            self.browse_selection.is_some()
         } else {
             self.selection.is_some()
         };
@@ -2983,11 +2887,7 @@ impl RipSawApp {
             open_enabled,
             &palette,
             Some(if self.browse_mode {
-                if !open_enabled && self.browse_selection.is_some() {
-                    "The selected binary file is excluded from search"
-                } else {
-                    "Open the selected folder or file"
-                }
+                "Open the selected folder or file (text in the editor, other files with their default action)"
             } else {
                 "Open the selected hit in your editor"
             }),
@@ -3434,7 +3334,8 @@ impl RipSawApp {
             Some(
                 "Skip files with a known binary extension (PDF, images, archives, \
                  Office documents, executables) or a NUL byte near the start when \
-                 searching. Binary files stay visible but dimmed in Browse.",
+                 searching. Binary files stay visible but dimmed in Browse and \
+                 still open with their default Windows action.",
             ),
         );
         if widgets::activated(ui, &binary_response) {
@@ -4177,10 +4078,9 @@ impl RipSawApp {
                             Vec2::new(grid_width, BROWSE_ROW_HEIGHT),
                             Sense::click() - Sense::focusable_noninteractive(),
                         );
-                        let disabled = browse_entry_disabled(entry, exclude_binary);
-                        let selected =
-                            !disabled && selection.as_deref() == Some(entry.path.as_path());
-                        let hovered = !disabled && response.hovered();
+                        let dimmed = browse_entry_dimmed(entry, exclude_binary);
+                        let selected = selection.as_deref() == Some(entry.path.as_path());
+                        let hovered = response.hovered();
                         if selected {
                             ui.painter().rect_filled(
                                 rect,
@@ -4207,16 +4107,20 @@ impl RipSawApp {
                             );
                         }
 
-                        if !disabled && response.clicked() {
+                        if response.clicked() {
                             selection = Some(entry.path.clone());
                             row_focus_requested = true;
                             ui.memory_mut(|memory| memory.request_focus(list_focus_id));
                         }
-                        if !disabled && response.double_clicked() {
+                        if response.double_clicked() {
                             selection = Some(entry.path.clone());
                             row_focus_requested = true;
                             ui.memory_mut(|memory| memory.request_focus(list_focus_id));
-                            activate = Some((entry.path.clone(), entry.is_dir));
+                            activate = Some(BrowseActivation {
+                                path: entry.path.clone(),
+                                is_dir: entry.is_dir,
+                                binary: entry.binary,
+                            });
                         }
 
                         let category = file_category(&entry.name, entry.is_dir);
@@ -4232,11 +4136,11 @@ impl RipSawApp {
                             icon_rect,
                             category,
                             palette,
-                            disabled,
+                            dimmed,
                         );
 
                         let name_x = icon_rect.right() + BROWSE_ICON_GAP;
-                        let name_color = if disabled {
+                        let name_color = if dimmed {
                             palette.disabled_text
                         } else if selected || entry.is_dir {
                             palette.text_strong
@@ -4263,9 +4167,9 @@ impl RipSawApp {
                             ),
                             Vec2::new(BROWSE_TYPE_CHIP_WIDTH, BROWSE_TYPE_CHIP_HEIGHT),
                         );
-                        paint_browse_type_chip(ui, type_rect, category, palette, disabled);
+                        paint_browse_type_chip(ui, type_rect, category, palette, dimmed);
 
-                        let meta_color = if disabled {
+                        let meta_color = if dimmed {
                             palette.disabled_text
                         } else {
                             palette.muted
@@ -4311,20 +4215,20 @@ impl RipSawApp {
                         response.widget_info(|| {
                             WidgetInfo::labeled(
                                 WidgetType::SelectableLabel,
-                                !disabled,
+                                true,
                                 format!("{}, {kind}", entry.name),
                             )
                         });
-                        let tooltip = if disabled {
+                        let tooltip = if dimmed {
                             format!(
-                                "{} — binary file, excluded from search",
+                                "{} — binary file, excluded from search; opening uses its default Windows action",
                                 entry.path.display()
                             )
                         } else {
                             entry.path.display().to_string()
                         };
                         response = response.on_hover_text(tooltip);
-                        if !disabled && response.hovered() {
+                        if response.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
                     }
@@ -4339,8 +4243,8 @@ impl RipSawApp {
         if go_up {
             self.browse_go_up();
         }
-        if let Some((path, is_dir)) = activate {
-            self.activate_browse_path(&path, is_dir);
+        if let Some(activation) = activate {
+            self.activate_browse_path(&activation.path, activation.is_dir, activation.binary);
         }
     }
 
@@ -6234,31 +6138,14 @@ mod tests {
     }
 
     #[test]
-    fn browse_navigation_skips_binary_rows_only_while_excluded() {
-        let mut entries = vec![
-            browse_entry("book.pdf", false, Some(1), Some(10)),
-            browse_entry("notes.txt", false, Some(1), Some(10)),
-            browse_entry("tool.exe", false, Some(1), Some(10)),
-        ];
-        entries[0].binary = true;
-        entries[2].binary = true;
+    fn browse_binary_rows_are_dimmed_only_while_excluded_from_search() {
+        let mut binary = browse_entry("book.pdf", false, Some(1), Some(10));
+        binary.binary = true;
+        let text = browse_entry("notes.txt", false, Some(1), Some(10));
 
-        assert!(browse_entry_disabled(&entries[0], true));
-        assert!(!browse_entry_disabled(&entries[0], false));
-        assert_eq!(first_selectable_browse_index(&entries, true), Some(1));
-        assert_eq!(last_selectable_browse_index(&entries, true), Some(1));
-        assert_eq!(next_selectable_browse_index(&entries, 1, true), None);
-        assert_eq!(previous_selectable_browse_index(&entries, 1, true), None);
-        assert_eq!(nearest_selectable_browse_index(&entries, 0, true), Some(1));
-        assert_eq!(nearest_selectable_browse_index(&entries, 2, true), Some(1));
-
-        assert_eq!(first_selectable_browse_index(&entries, false), Some(0));
-        assert_eq!(last_selectable_browse_index(&entries, false), Some(2));
-        assert_eq!(next_selectable_browse_index(&entries, 1, false), Some(2));
-        assert_eq!(
-            previous_selectable_browse_index(&entries, 1, false),
-            Some(0)
-        );
+        assert!(browse_entry_dimmed(&binary, true));
+        assert!(!browse_entry_dimmed(&binary, false));
+        assert!(!browse_entry_dimmed(&text, true));
     }
 
     #[test]
@@ -6517,7 +6404,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn browse_keyboard_skips_excluded_binary_rows() {
+    fn browse_keyboard_reaches_excluded_binary_rows() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("book.pdf"), b"%PDF-1.7").unwrap();
         fs::write(dir.path().join("notes.txt"), "plain text").unwrap();
@@ -6555,17 +6442,40 @@ mod tests {
         );
         assert_eq!(
             app.browse_selection,
-            Some(text.path.clone()),
-            "the excluded binary row must not take the list cursor"
+            Some(pdf.path.clone()),
+            "dimmed binary rows must remain reachable so Enter can run their default action"
         );
-        assert!(app.browse_selection_openable());
+    }
 
-        app.browse_selection = Some(pdf.path.clone());
-        assert!(!app.browse_selection_openable());
-        app.exclude_binary = false;
+    #[cfg(windows)]
+    #[test]
+    fn browse_enter_on_text_file_uses_the_configured_editor() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("notes.txt"), "plain text").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        app.editor = Some(
+            ResolvedEditor::from_template(r"C:\definitely-missing\missing-editor.exe").unwrap(),
+        );
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::ArrowDown, egui::Modifiers::NONE)],
+        );
+        pump_test_frame(
+            &ctx,
+            &mut app,
+            &mut frame,
+            vec![test_key(Key::Enter, egui::Modifiers::NONE)],
+        );
         assert!(
-            app.browse_selection_openable(),
-            "binary rows become selectable when the filter is off"
+            app.error
+                .as_deref()
+                .is_some_and(|message| message.contains("Could not start")),
+            "text files in Browse should open in the configured editor: {:?}",
+            app.error
         );
     }
 
