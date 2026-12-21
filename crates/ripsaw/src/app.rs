@@ -61,6 +61,9 @@ const BROWSE_CELL_PAD: f32 = 10.0;
 const BROWSE_UP_WIDTH: f32 = 44.0;
 const BROWSE_REFRESH_WIDTH: f32 = 66.0;
 const BROWSE_ACTION_GAP: f32 = SPACE_2;
+/// Seconds the pointer may rest on a Browse row before its path tooltip is
+/// dismissed. Moving the pointer starts a fresh window.
+const BROWSE_TOOLTIP_IDLE_HIDE: f32 = 3.0;
 
 const LABEL_COL_WIDTH: f32 = 64.0;
 const SEGMENTED_WIDTH: f32 = 156.0;
@@ -486,6 +489,31 @@ struct BrowseActivation {
 /// while the Exclude binary files filter keeps them out of search scope.
 fn browse_entry_dimmed(entry: &BrowseEntry, exclude_binary: bool) -> bool {
     exclude_binary && entry.binary
+}
+
+/// Shows the Browse row path tooltip while the pointer is still moving over
+/// the row. Resting the pointer dismisses it after [`BROWSE_TOOLTIP_IDLE_HIDE`]
+/// seconds, so a stationary cursor cannot leave the popup covering the table;
+/// the next pointer movement starts the window over. A repaint is scheduled
+/// for the dismissal instant so the tooltip cannot outlive the window while the
+/// app would otherwise be idle.
+fn show_browse_row_tooltip(
+    ui: &Ui,
+    response: egui::Response,
+    tooltip: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    if !response.hovered() {
+        return response;
+    }
+    let idle = ui.input(|input| input.pointer.time_since_last_movement());
+    let remaining = BROWSE_TOOLTIP_IDLE_HIDE - idle;
+    if remaining.is_nan() || remaining <= 0.0 {
+        return response;
+    }
+    let response = response.on_hover_text(tooltip);
+    ui.ctx()
+        .request_repaint_after(Duration::from_secs_f32(remaining));
+    response
 }
 
 /// Identity and style inputs for one rendered result line. The text/span
@@ -4231,7 +4259,7 @@ impl RipSawApp {
                         } else {
                             entry.path.display().to_string()
                         };
-                        response = response.on_hover_text(tooltip);
+                        response = show_browse_row_tooltip(ui, response, tooltip);
                         if response.hovered() {
                             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                         }
@@ -6150,6 +6178,80 @@ mod tests {
         assert!(browse_entry_dimmed(&binary, true));
         assert!(!browse_entry_dimmed(&binary, false));
         assert!(!browse_entry_dimmed(&text, true));
+    }
+
+    #[test]
+    fn browse_tooltip_dismisses_after_the_pointer_rests() {
+        let ctx = egui::Context::default();
+        theme::configure(&ctx);
+        let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(480.0, 320.0));
+        let row = Rect::from_min_size(Pos2::new(40.0, 60.0), Vec2::new(240.0, BROWSE_ROW_HEIGHT));
+        let row_id = Id::new("browse_tooltip_test_row");
+        let tooltip_layer = egui::LayerId::new(
+            egui::Order::Tooltip,
+            egui::containers::popup::tooltip_id(row_id, 0),
+        );
+        let mut time = 0.0_f64;
+        let mut pump = |events: Vec<egui::Event>, advance: f64| {
+            time += advance;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let response = ui.interact(row, row_id, Sense::click());
+                    let _ = show_browse_row_tooltip(ui, response, "C:\\folder\\file.txt");
+                });
+            });
+            ctx.memory(|memory| memory.areas().visible_last_frame(&tooltip_layer))
+        };
+
+        let step = 1.0 / 60.0;
+        for i in 0..8 {
+            let x = row.left() + 10.0 + i as f32 * 2.0;
+            let open = pump(
+                vec![egui::Event::PointerMoved(Pos2::new(x, row.center().y))],
+                step,
+            );
+            assert!(!open, "tooltip must not show while the pointer is moving");
+        }
+
+        let mut appeared = false;
+        let mut dismissed = false;
+        for _ in 0..300 {
+            let open = pump(Vec::new(), step);
+            if open {
+                appeared = true;
+            } else if appeared {
+                dismissed = true;
+                break;
+            }
+        }
+        assert!(appeared, "resting on a row should show the tooltip");
+        assert!(
+            dismissed,
+            "resting without moving should dismiss the tooltip"
+        );
+
+        let x = row.center().x;
+        let _ = pump(
+            vec![egui::Event::PointerMoved(Pos2::new(x, row.center().y))],
+            step,
+        );
+        let mut reappeared = false;
+        for _ in 0..90 {
+            if pump(Vec::new(), step) {
+                reappeared = true;
+                break;
+            }
+        }
+        assert!(
+            reappeared,
+            "moving the pointer again should show the tooltip"
+        );
     }
 
     #[test]

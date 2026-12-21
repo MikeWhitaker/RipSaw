@@ -46,6 +46,10 @@ right.
   and openable; opening uses their default Windows action. With the filter off
   they look like ordinary files and are also included in search. Search always
   skips excluded binary files.
+- Hovering a row shows its full path as a tooltip; a dimmed binary row also
+  explains why it is excluded from search. The tooltip is transient: it
+  dismisses after about three seconds without pointer movement and returns
+  when the pointer moves again.
 - The default sort is Modified newest-first. A newly selected column uses its
   natural direction: Name and Type ascending, Modified descending, Size
   descending.

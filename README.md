@@ -304,6 +304,10 @@ search would scan.
   are entered and update In. Text files open in the configured editor; other
   files, including executables, documents, images, and archives, run or open
   through their default Windows linked action.
+- **Row tooltips:** hovering a row shows its full path, and a dimmed binary row
+  also explains why it is outside search scope. The tooltip stays while the
+  pointer keeps moving and dismisses after about three seconds of stillness;
+  moving the pointer again shows it.
 - **Navigation:** entering a folder changes the scope and adds it to Browse
   history. **Up** or Alt+Up goes to the parent; Alt+Left/Alt+Right move through
   history. Changing to a different folder — by entering it, Up, history, the
