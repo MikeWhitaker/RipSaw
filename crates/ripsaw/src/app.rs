@@ -1844,6 +1844,10 @@ impl RipSawApp {
             self.browse_read_errors = 0;
             self.browse_selection = None;
             self.browse_scroll_to_top = true;
+            // A File name query belongs to the folder where it was typed.
+            // Entering, going Up, using history, or picking a new scope should
+            // show the new folder unfiltered; Refresh keeps the current query.
+            self.file_name.clear();
         } else if action == BrowseHistoryAction::Reset {
             self.browse_history = vec![path.clone()];
             self.browse_history_index = 0;
@@ -7510,6 +7514,63 @@ mod tests {
         }
         assert_eq!(app.browse_entries.len(), 3);
         assert_eq!(app.file_name, "");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn browse_navigation_resets_file_name_filter() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("alpha.txt"), "a").unwrap();
+        let folder = dir.path().join("sub");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("inside.txt"), "inside").unwrap();
+
+        let (ctx, mut frame, mut app) = test_browse_app(dir.path());
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+
+        app.file_name = "sub".to_string();
+        pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+        std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
+        for _ in 0..400 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let names: Vec<&str> = app
+            .browse_entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["sub"]);
+
+        app.refresh_browse_now();
+        for _ in 0..400 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+            if app.browse_pending.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            app.file_name, "sub",
+            "refreshing the same folder must keep the File name filter"
+        );
+
+        app.activate_browse_path(&folder, true, false);
+        wait_for_test_browse(&ctx, &mut app, &mut frame);
+        assert_eq!(
+            app.file_name, "",
+            "entering a new folder must clear the File name filter"
+        );
+        assert_eq!(app.browse_root, Some(folder));
+        let names: Vec<&str> = app
+            .browse_entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["inside.txt"]);
     }
 
     #[test]

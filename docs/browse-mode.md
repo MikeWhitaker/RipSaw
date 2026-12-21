@@ -72,6 +72,9 @@ so every category is represented in one view.
 ## Scope and navigation
 
 - Entering a folder updates **In** immediately and reloads the table.
+- Any change to a different folder — entering a child, Up, history, the Browse
+  dialog, or committing a new In path — clears the File name filter so the new
+  folder starts unfiltered. Refreshing the same folder keeps the current filter.
 - Browse history is maintained. `Up` and Alt+Up go to the parent folder;
   Alt+Left and Alt+Right move backward and forward. Alt navigation is
   browse-only. History is not shown as extra buttons or a breadcrumb.

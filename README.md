@@ -215,7 +215,8 @@ on another key if you still want the native dialog.
   `*.rs` work too. `Fuzzy file names` treats this field as a subsequence query
   against the file name (or relative path when the query contains a slash). In
   Browse, this filter applies to both files and folders; during a content
-  search it filters files.
+  search it filters files. Navigating to a different folder clears this field
+  so the new folder starts unfiltered.
 - **Include / Exclude:** semicolon-, comma-, or newline-separated globs.
   Include/exclude filtering is applied on top of the hidden/gitignore rules;
   an include glob does not un-ignore a hidden or gitignored file.
@@ -305,9 +306,11 @@ search would scan.
   through their default Windows linked action.
 - **Navigation:** entering a folder changes the scope and adds it to Browse
   history. **Up** or Alt+Up goes to the parent; Alt+Left/Alt+Right move through
-  history. Edits to In commit on Enter or focus loss. An invalid path shows an
-  error and leaves the current table in place. Choosing a folder with **Browse**
-  commits the new scope.
+  history. Changing to a different folder — by entering it, Up, history, the
+  Browse dialog, or editing In — clears the File name filter so the new folder
+  is shown in full; Refresh/F5 keeps the current filter. Edits to In commit on
+  Enter or focus loss. An invalid path shows an error and leaves the current
+  table in place. Choosing a folder with **Browse** commits the new scope.
 - **Filters:** hidden/gitignore rules, Exclude binary files, File name,
   Include, and Exclude all apply. File name is the first field at the top, so
   name/extension filtering works without opening the Filters panel. In Browse,
