@@ -89,11 +89,14 @@ Browse is a scope preview, so every existing filter applies:
 
 - Hidden files and gitignore rules apply to both files and folders.
 - File name is the first field at the top and is focused at startup; Include
-  and Exclude stay in the Filters panel. All three glob filters filter
-  **files only**. Folders remain visible so the user can always drill into
-  them.
-- Excluded binary files are the one deliberate exception to file filtering:
-  they stay listed but are dimmed and unavailable for selection or opening.
+  and Exclude stay in the Filters panel. File name filters both files and
+  folders; Include and Exclude globs filter **files only**, so folders remain
+  visible for those. Folders filtered out by File name return when the query
+  is cleared.
+- Typing while the Browse table has focus appends the typed text to File name
+  and moves focus there, so the field and the filtered listing stay in sync.
+- Excluded binary files remain listed but are dimmed; they can still be
+  selected and opened using their default Windows action.
 - Text-like filter changes (File name, Include, Exclude) update the listing
   live after a short pause. Hidden/gitignore, fuzzy-file-name, and case-mode
   changes apply immediately.
@@ -103,8 +106,9 @@ Browse is a scope preview, so every existing filter applies:
 ## Search lifecycle
 
 - Browse is the initial view. File name is focused at startup, so typing there
-  filters the listing immediately. Typing in Find leaves Browse visible until
-  Enter (or Search) starts the search.
+  filters the listing immediately. Typing while the Browse table is focused
+  appends to File name and moves focus there. Typing in Find leaves Browse
+  visible until Enter (or Search) starts the search.
 - Starting a search switches to Search mode. No-match and cancelled states keep
   their current results-pane treatment.
 - Clearing Find returns to Browse. If a search is still running when Find is

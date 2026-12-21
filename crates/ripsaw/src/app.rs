@@ -2258,8 +2258,8 @@ impl RipSawApp {
             });
             return action;
         } else if !keys.text.is_empty() {
-            self.pattern.push_str(&keys.text);
-            self.request_input_focus(FocusField::Find, FocusPlacement::CaretEnd);
+            self.file_name.push_str(&keys.text);
+            self.request_input_focus(FocusField::FileName, FocusPlacement::CaretEnd);
             return action;
         }
 
@@ -6623,13 +6623,15 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn typing_in_browse_list_focuses_find_with_caret_at_end() {
+    fn typing_in_browse_list_filters_and_focuses_file_name() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("alpha.txt"), "a").unwrap();
         fs::write(dir.path().join("beta.txt"), "b").unwrap();
+        fs::create_dir(dir.path().join("alpine")).unwrap();
 
         let (ctx, mut frame, mut app) = test_browse_app(dir.path());
         wait_for_test_browse(&ctx, &mut app, &mut frame);
+        assert_eq!(app.browse_entries.len(), 3);
         pump_test_frame(
             &ctx,
             &mut app,
@@ -6642,22 +6644,38 @@ mod tests {
             &mut frame,
             vec![egui::Event::Text("alp".to_string())],
         );
-        assert_eq!(app.pattern, "alp");
-        assert!(
-            app.browse_mode,
-            "typing does not start a search until Enter"
-        );
+        assert_eq!(app.file_name, "alp");
+        assert_eq!(app.pattern, "", "typing in Browse must not edit Find");
+        assert!(app.browse_mode);
 
         pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
-        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("find"))));
+        assert!(ctx.memory(|memory| memory.has_focus(widgets::text_field_id("file_name"))));
         let state = eframe::egui::widgets::text_edit::TextEditState::load(
             &ctx,
-            widgets::text_field_id("find"),
+            widgets::text_field_id("file_name"),
         )
-        .expect("Find should have persisted edit state");
-        let range = state.cursor.char_range().expect("Find should have a caret");
+        .expect("File name should have persisted edit state");
+        let range = state
+            .cursor
+            .char_range()
+            .expect("File name should have a caret");
         assert_eq!(range.primary.index, 3);
         assert_eq!(range.secondary.index, 3);
+
+        std::thread::sleep(Duration::from_millis(BROWSE_FILTER_DEBOUNCE_MS + 60));
+        for _ in 0..400 {
+            pump_test_frame(&ctx, &mut app, &mut frame, Vec::new());
+            if app.browse_pending.is_none() && app.browse_pending_filter.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let names: Vec<&str> = app
+            .browse_entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["alpine", "alpha.txt"]);
     }
 
     #[cfg(windows)]
@@ -7480,7 +7498,7 @@ mod tests {
             .iter()
             .map(|entry| entry.name.as_str())
             .collect();
-        assert_eq!(names, vec!["docs", "alpha.rs"]);
+        assert_eq!(names, vec!["alpha.rs"]);
 
         app.clear_browse_filters();
         for _ in 0..400 {

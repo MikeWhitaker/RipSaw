@@ -111,6 +111,7 @@ the only path. The bottom message bar has no focus stop.
 | `PageUp` / `PageDown` | Move by one visible page |
 | `Home` / `End` | First / last row |
 | `Enter` | Open the selected file, or enter the selected folder |
+| Typing a printable character | Append to **File name**, move focus there, and filter the listing |
 | `Right` | Enter the selected folder; no-op on a file |
 | `Left` | Go to the parent folder |
 | `Alt+Left` / `Alt+Right` | Back / forward through Browse history (existing) |
@@ -120,11 +121,12 @@ the only path. The bottom message bar has no focus stop.
 
 ### Implemented power shortcuts
 
-- **Type-to-search from a list:** typing a printable character other than Space
-  focuses Find and appends it to the current query at the end; Enter still
-  starts the search. Ctrl+F selects all, so Ctrl+F followed by typing replaces
-  the query. In Browse, Find is empty, so typing starts a fresh query. Space,
-  Enter, arrows, F-keys, and modified keys keep their list meanings.
+- **Type-to-search/filter from a list:** typing a printable character other
+  than Space focuses Find in the results list and appends to the current query
+  at the end; Enter still starts the search. In Browse, typing appends to
+  File name and filters files and folders. Ctrl+F selects all, so Ctrl+F
+  followed by typing replaces the query. Space, Enter, arrows, F-keys, and
+  modified keys keep their list meanings.
 - **Browse sort:** `Ctrl+1` / `Ctrl+2` / `Ctrl+3` sort by Name / Modified /
   Size, with the same direction-toggle behavior as the headers.
 

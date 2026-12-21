@@ -1,8 +1,9 @@
 //! One-level folder listing that previews the scope of a search.
 //!
 //! Browse mode deliberately reuses the search walker's hidden/gitignore rules
-//! and file filters. Include/exclude globs and file-name filters apply to files
-//! only; folders always remain visible so they can be entered.
+//! and file filters. Include/exclude globs apply to files only; the File name
+//! filter applies to both files and folders so typing in the pane can narrow
+//! the whole listing. Hidden/gitignore rules still apply to both.
 
 use std::fs;
 use std::io;
@@ -148,12 +149,17 @@ impl BrowsePlan {
                         continue;
                     }
                 }
-                let relative = path.strip_prefix(&self.root).unwrap_or(path);
-                if !self.file_name_filter.matches(relative, &file_name) {
-                    continue;
-                }
+            }
+            // The File name query narrows the whole Browse listing, including
+            // folders, so type-to-filter in the table behaves consistently
+            // with the File name field.
+            let relative = path.strip_prefix(&self.root).unwrap_or(path);
+            if !self.file_name_filter.matches(relative, &file_name) {
+                continue;
+            }
+            if !is_dir {
                 // Binary files stay in the listing so the UI can present them
-                // as dimmed, non-selectable rows instead of hiding them.
+                // as dimmed rows while they remain outside search scope.
                 binary = is_binary_file(path);
             }
 
@@ -304,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn filename_filter_matches_files_only() {
+    fn filename_filter_matches_files_and_folders() {
         let dir = tempfile::tempdir().unwrap();
         write(&dir.path().join("readme.md"), "");
         write(&dir.path().join("main.rs"), "");
@@ -312,8 +318,14 @@ mod tests {
 
         let mut opts = options(dir.path());
         opts.file_name = "*.md".to_string();
+        let listing = BrowsePlan::new(opts.clone())
+            .unwrap()
+            .list(&AtomicBool::new(false));
+        assert_eq!(names(&listing), vec!["readme.md"]);
+
+        opts.file_name = "docs".to_string();
         let listing = BrowsePlan::new(opts).unwrap().list(&AtomicBool::new(false));
-        assert_eq!(names(&listing), vec!["docs", "readme.md"]);
+        assert_eq!(names(&listing), vec!["docs"]);
     }
 
     #[test]

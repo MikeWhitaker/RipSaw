@@ -213,7 +213,9 @@ on another key if you still want the native dialog.
   at startup, so files can be narrowed by name or extension before anything
   else. A plain fragment is a case-insensitive substring filter; globs such as
   `*.rs` work too. `Fuzzy file names` treats this field as a subsequence query
-  against the file name (or relative path when the query contains a slash).
+  against the file name (or relative path when the query contains a slash). In
+  Browse, this filter applies to both files and folders; during a content
+  search it filters files.
 - **Include / Exclude:** semicolon-, comma-, or newline-separated globs.
   Include/exclude filtering is applied on top of the hidden/gitignore rules;
   an include glob does not un-ignore a hidden or gitignored file.
@@ -263,10 +265,11 @@ reference (also available from the top menu bar's **Shortcuts** item and from
   or collapses a header, and Right expands a header or selects its first line.
   In Browse, Right/Enter enter a folder and Left goes to the parent; F5 and
   Alt+Left/Right/Up keep their existing navigation.
-- **Type to search:** typing a printable character other than Space while a list
-  has focus moves to Find and appends to the query (Space keeps its list action);
-  **Ctrl+F** selects the whole query so typing replaces it. Enter still starts
-  the search.
+- **Type to filter/search:** typing a printable character other than Space while
+  the results list has focus moves to Find and appends to the query; in Browse,
+  typing appends to **File name** and filters files and folders (Space keeps its
+  list action). **Ctrl+F** selects the whole query so typing replaces it. Enter
+  still starts the search from Find.
 - **Tab:** accepts a visible ghost suggestion; the next Tab moves focus. An
   empty File name field shows no suggestion, so Tab goes straight to Find.
 - **Esc order:** close dialog → dismiss inline suggestion → cancel running
@@ -307,13 +310,14 @@ search would scan.
   commits the new scope.
 - **Filters:** hidden/gitignore rules, Exclude binary files, File name,
   Include, and Exclude all apply. File name is the first field at the top, so
-  name/extension filtering works without opening the Filters panel. File name
-  and glob filters affect files only; folders remain visible for navigation.
-  Binary files stay visible but are dimmed while Exclude binary files is on,
-  showing they are outside search scope; they remain selectable and openable.
-  With the filter off they are ordinary, searchable rows. Text filters update
-  live after a short pause; hidden, gitignore, binary, fuzzy-file-name, and
-  case changes apply immediately.
+  name/extension filtering works without opening the Filters panel. In Browse,
+  File name filters both files and folders; Include and Exclude globs affect
+  files only, so folders remain visible for those. Binary files stay visible
+  but are dimmed while Exclude binary files is on, showing they are outside
+  search scope; they remain selectable and openable. With the filter off they
+  are ordinary, searchable rows. Text filters update live after a short pause;
+  hidden, gitignore, binary, fuzzy-file-name, and case changes apply
+  immediately.
 - **Freshness:** the list reloads when the window regains focus, on F5, or with
   **Refresh**. A search refreshes it the next time Browse is shown. Selection is
   preserved where the item still exists.
